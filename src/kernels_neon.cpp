@@ -68,17 +68,17 @@ int8x16_t tree_codes16(const OTEView& v, uint32_t t, uint32_t k, uint8x16_t idx)
   return vreinterpretq_s8_u8(r);
 }
 
-void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   const uint32_t K = v.K;
-  Scratch<uint8_t> conds(16 * static_cast<size_t>(v.n_conds));
+  uint8_t* conds = s.conds;
   size_t i0 = 0;
   for (; i0 + 16 <= n_obs; i0 += 16) {
-    cond_vecs(v, codes, n_obs, i0, conds.data());
+    cond_vecs(v, codes, n_obs, i0, conds);
     for (uint32_t t0 = 0; t0 < v.n_trees; t0 += kInt8TreeBlock) {
       const uint32_t t1 = min_u32(t0 + kInt8TreeBlock, v.n_trees);
       // The leaf bytes of the block's trees, computed once for all outputs.
       uint8x16_t idx[kInt8TreeBlock];
-      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_vec(v, conds.data(), t);
+      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_vec(v, conds, t);
       const double unit = v.block_unit[t0 / kInt8TreeBlock];
       for (uint32_t k = 0; k < K; ++k) {
         // q * mult is at most 127 * 128 in magnitude, so it fits int16; the
@@ -101,32 +101,32 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
       }
     }
   }
-  scalar::accumulate_tail(v, codes, n_obs, i0, margins, scalar::leaves_one);
+  scalar::accumulate_tail(v, codes, n_obs, i0, s, margins, scalar::leaves_one);
 }
 
 }  // namespace
 
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   if (v.leaf_type == LeafType::Int8) {
-    accumulate_int8(v, codes, n_obs, margins);
+    accumulate_int8(v, codes, n_obs, s, margins);
   } else {
-    scalar::accumulate(v, codes, n_obs, margins);
+    scalar::accumulate(v, codes, n_obs, s, margins);
   }
 }
 
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out) {
   const uint32_t T = v.n_trees;
-  Scratch<uint8_t> conds(16 * static_cast<size_t>(v.n_conds));
+  uint8_t* conds = s.conds;
   size_t i0 = 0;
   for (; i0 + 16 <= n_obs; i0 += 16) {
-    cond_vecs(v, codes, n_obs, i0, conds.data());
+    cond_vecs(v, codes, n_obs, i0, conds);
     for (uint32_t t = 0; t < T; ++t) {
       uint8_t idx[16];
-      vst1q_u8(idx, leaf_vec(v, conds.data(), t));
+      vst1q_u8(idx, leaf_vec(v, conds, t));
       for (int j = 0; j < 16; ++j) out[(i0 + static_cast<size_t>(j)) * T + t] = idx[j];
     }
   }
-  scalar::leaf_index_tail(v, codes, n_obs, i0, out, scalar::leaves_one);
+  scalar::leaf_index_tail(v, codes, n_obs, i0, s, out, scalar::leaves_one);
 }
 
 }  // namespace neon

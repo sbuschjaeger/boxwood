@@ -16,6 +16,7 @@ namespace boxwood {
 
 struct OTEView;     // defined in src/kernels.hpp
 struct KernelTables;  // defined in src/kernel_tables.hpp
+struct WorkspaceBuffers;  // defined in src/ensemble.cpp
 struct Backend;     // defined in src/backend.hpp
 struct FitData;     // defined in src/fit.hpp
 struct AdamState;   // defined in src/fit.hpp
@@ -150,6 +151,26 @@ struct Info {
   std::string fit_optimizer;
 };
 
+/// Scratch memory for ObliviousTreeEnsemble::predict_margin, predict and
+/// leaf_index, so that a call allocates nothing: make one with make_workspace
+/// and pass it to every call. A workspace grows (allocates) only when a call
+/// needs more than it holds: a model with more features, split conditions or
+/// trees, more threads, or larger categorical dictionaries. It carries nothing
+/// from one call to the next, so one workspace can serve several ensembles, but
+/// not two calls at the same time.
+class Workspace {
+ public:
+  /// An empty workspace; the first call with it allocates what that call needs.
+  Workspace();
+  ~Workspace();
+  Workspace(Workspace&&) noexcept;
+  Workspace& operator=(Workspace&&) noexcept;
+
+ private:
+  friend class ObliviousTreeEnsemble;
+  std::unique_ptr<WorkspaceBuffers> buffers_;
+};
+
 /// An oblivious tree ensemble imported from CatBoost.
 ///
 /// The codes of an observation are one byte per split feature. Split features are
@@ -175,22 +196,44 @@ class ObliviousTreeEnsemble {
   std::vector<std::byte> to_bytes() const;
 
   /// Write the raw margins of the observations of X (bias + leaf sums) to `out`,
-  /// n x K, row-major.
+  /// n x K, row-major. The scratch memory is a workspace of the calling thread
+  /// (one per thread, shared by all ensembles, kept until the thread ends), so
+  /// repeated calls allocate nothing after the first.
   /// Throws Error if X.numeric.size() != X.n * n_numeric, X.categorical does
   /// not hold n_categorical spans of n values (dictionary-encoded: if
   /// X.categorical_codes does not hold n_categorical spans of n codes, each
   /// less than its dictionary's size), or out.size() != X.n * K.
   void predict_margin(const Batch& X, std::span<double> out) const;
 
+  /// predict_margin with the scratch memory of `ws` (see Workspace).
+  /// Throws Error with the same shape rules as predict_margin.
+  void predict_margin(const Batch& X, std::span<double> out, Workspace& ws) const;
+
   /// Write the task output of the margins of X -- identity (regression), sigmoid
-  /// (binary) or softmax (multiclass) -- to `out`, n x K, row-major.
+  /// (binary) or softmax (multiclass) -- to `out`, n x K, row-major, with the
+  /// workspace of the calling thread (as predict_margin).
   /// Throws Error with the same shape rules as predict_margin.
   void predict(const Batch& X, std::span<double> out) const;
 
+  /// predict with the scratch memory of `ws` (see Workspace).
+  /// Throws Error with the same shape rules as predict_margin.
+  void predict(const Batch& X, std::span<double> out, Workspace& ws) const;
+
   /// Write the leaf index of every observation of X in every tree to `out`,
-  /// n x n_trees, row-major.
+  /// n x n_trees, row-major, with the workspace of the calling thread (as
+  /// predict_margin).
   /// Throws Error with the same shape rules as predict_margin.
   void leaf_index(const Batch& X, std::span<uint8_t> out) const;
+
+  /// leaf_index with the scratch memory of `ws` (see Workspace).
+  /// Throws Error with the same shape rules as predict_margin.
+  void leaf_index(const Batch& X, std::span<uint8_t> out, Workspace& ws) const;
+
+  /// A workspace with room for every call of this ensemble with its current
+  /// thread count (see set_threads), so those calls allocate nothing; only a
+  /// dictionary-encoded batch still allocates the first time, for the hashes
+  /// of its dictionaries.
+  Workspace make_workspace() const;
 
   /// Refit the leaf values and the bias to `train` following `options.strategy`,
   /// keeping the splits. The anchor is the current leaf values; the fit runs in
@@ -349,9 +392,10 @@ class ObliviousTreeEnsemble {
 
   /// Checks the shapes of X and of `out` (`out_per_obs` values per observation),
   /// encodes X in observation blocks and calls kernel(backend, view, codes, n_obs,
-  /// out_block) per block, where out_block holds the block's observations of `out`.
+  /// scratch, out_block) per block, where out_block holds the block's observations
+  /// of `out`; all scratch memory comes from `ws`.
   template <class T, class Kernel>
-  void for_each_block(const Batch& X, std::span<T> out, size_t out_per_obs, Kernel kernel) const;
+  void for_each_block(const Batch& X, std::span<T> out, size_t out_per_obs, Workspace& ws, Kernel kernel) const;
 
   Task task_ = Task::Regression;
   uint32_t K_ = 1;

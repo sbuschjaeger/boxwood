@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 #include "kernels.hpp"
 
@@ -86,13 +85,11 @@ void add_leaves_one(const OTEView& v, const uint8_t* idx, double* m) {
   }
 }
 
-/// A buffer for the leaf indices of one observation (see leaves_one).
-std::vector<uint8_t> leaf_row(const OTEView& v) { return std::vector<uint8_t>((size_t{v.n_trees} + 7) / 8 * 8); }
-
 }  // namespace
 
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx) {
-  std::vector<uint8_t> bit(v.n_conds);
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx) {
+  uint8_t* bit = s.conds;
   for (uint32_t c = 0; c < v.n_conds; ++c) {
     const uint8_t code = codes[size_t{v.cond_feature[c]} * n_obs + i];
     bit[c] = v.cond_kind[c] != 0 ? code == v.cond_arg[c] : code > v.cond_arg[c];
@@ -113,13 +110,12 @@ void encode_numeric_tail(const OTEView& v, const float* X, size_t n_obs, size_t 
   }
 }
 
-void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, double* margins,
-                     LeavesOne one) {
+void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, const BlockScratch& s,
+                     double* margins, LeavesOne one) {
   if (n_obs - i0 <= kFewObservations) {
-    std::vector<uint8_t> idx = leaf_row(v);
     for (size_t i = i0; i < n_obs; ++i) {
-      one(v, codes, n_obs, i, idx.data());
-      add_leaves_one(v, idx.data(), margins + i * v.K);
+      one(v, codes, n_obs, i, s, s.leaves);
+      add_leaves_one(v, s.leaves, margins + i * v.K);
     }
     return;
   }
@@ -137,7 +133,8 @@ void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
   // The int8 sums of each block of kInt8TreeBlock trees, added to the margins
   // after the block's last tree.
   const size_t n = (n_obs - i0) * v.K;
-  std::vector<int32_t> sum(n);
+  int32_t* sum = s.sums;
+  std::fill(sum, sum + n, 0);
   for_each_tree(v, codes, n_obs, i0, [&](uint32_t t, const uint8_t* idx) {
     for (size_t i = 0; i < n_obs - i0; ++i) {
       for (uint32_t k = 0; k < v.K; ++k) {
@@ -147,18 +144,17 @@ void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
     if ((t + 1) % kInt8TreeBlock == 0 || t + 1 == v.n_trees) {
       const double unit = v.block_unit[t / kInt8TreeBlock];
       for (size_t j = 0; j < n; ++j) margins[i0 * v.K + j] += unit * static_cast<double>(sum[j]);
-      std::fill(sum.begin(), sum.end(), 0);
+      std::fill(sum, sum + n, 0);
     }
   });
 }
 
-void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, uint8_t* out,
-                     LeavesOne one) {
+void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, const BlockScratch& s,
+                     uint8_t* out, LeavesOne one) {
   if (n_obs - i0 <= kFewObservations) {
-    std::vector<uint8_t> idx = leaf_row(v);
     for (size_t i = i0; i < n_obs; ++i) {
-      one(v, codes, n_obs, i, idx.data());
-      std::copy(idx.begin(), idx.begin() + v.n_trees, out + i * v.n_trees);
+      one(v, codes, n_obs, i, s, s.leaves);
+      std::copy(s.leaves, s.leaves + v.n_trees, out + i * v.n_trees);
     }
     return;
   }
@@ -167,17 +163,18 @@ void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
   });
 }
 
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes) {
   encode_numeric_tail(v, X, n_obs, 0, codes);
-  encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, codes);
+  encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, s, codes);
 }
 
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
-  accumulate_tail(v, codes, n_obs, 0, margins, leaves_one);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
+  accumulate_tail(v, codes, n_obs, 0, s, margins, leaves_one);
 }
 
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
-  leaf_index_tail(v, codes, n_obs, 0, out, leaves_one);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out) {
+  leaf_index_tail(v, codes, n_obs, 0, s, out, leaves_one);
 }
 
 }  // namespace scalar

@@ -45,6 +45,7 @@ struct OTEView {
   // CTR projections: the elements that build the combination hash, one byte of
   // kind per element, structure of arrays, elements of all projections concatenated.
   uint32_t n_projections = 0;
+  uint32_t max_projection = 0;  // the elements of the longest projection
   const uint32_t* proj_elem_begin = nullptr;  // P + 1, into the elem arrays
   const uint8_t* elem_kind = nullptr;  // 0 = category hash, 1 = float border, 2 = category equals value
   const uint32_t* elem_column = nullptr;  // categorical index (kinds 0, 2), numeric column (kind 1)
@@ -125,6 +126,18 @@ struct OTEView {
 /// scratch arrays of this size on the stack.
 constexpr size_t kBlockSize = 256;
 
+/// The scratch memory of the kernels whose size depends on the model, owned by
+/// the caller (the ensemble's Workspace), so the kernels allocate nothing. The
+/// buffers carry nothing from one call to the next.
+struct BlockScratch {
+  uint64_t* level = nullptr;  // (max_projection + 1) * kBlockSize: the projection hashes (encode_categorical)
+  uint8_t* conds = nullptr;   // 32 * n_conds bytes: the split-condition results of a vector group (leaves_one: 1 byte each)
+  uint64_t* masks = nullptr;  // n_conds: the split-condition results of 64 observations as bits (AVX-512)
+  double* margins = nullptr;  // 64 * K: the margins of one vector group (SIMD accumulate)
+  uint8_t* leaves = nullptr;  // n_trees rounded up to 8: the leaf indices of one observation (leaves_one)
+  int32_t* sums = nullptr;    // kBlockSize * K: the int8 block sums of accumulate_tail
+};
+
 /// Int8 leaves are summed in blocks of this many consecutive trees (the last
 /// block may be shorter); the trees of a block share one unit. At most
 /// 64 * 127 * 128 < 2^21 per block, so the sum is exact as int32 and its
@@ -144,10 +157,12 @@ namespace scalar {
 /// each observation when there are only a few, where a pass over the observations per split would cost
 /// more in loop setup than in compares. This one evaluates every distinct split condition once and lets
 /// the trees read their results.
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx);
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx);
 
 /// A backend's leaves_one.
-using LeavesOne = void (*)(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx);
+using LeavesOne = void (*)(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx);
 
 /// Writes the numeric codes of observations [i0, n_obs) (see encode_numeric).
 void encode_numeric_tail(const OTEView& v, const float* X, size_t n_obs, size_t i0, uint8_t* codes);
@@ -158,13 +173,13 @@ void encode_numeric_tail(const OTEView& v, const float* X, size_t n_obs, size_t 
 /// leaf value to the margin in tree order; Int8 adds, block by block,
 /// unit * (the exact integer sum of q * mult over the block's trees).
 /// `one` is the backend's leaves_one.
-void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, double* margins,
-                     LeavesOne one);
+void accumulate_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, const BlockScratch& s,
+                     double* margins, LeavesOne one);
 
 /// Writes the leaf indices of observations [i0, n_obs) in every tree (out: observations x
 /// n_trees of the block, row-major); `one` is the backend's leaves_one.
-void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, uint8_t* out,
-                     LeavesOne one);
+void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i0, const BlockScratch& s,
+                     uint8_t* out, LeavesOne one);
 
 /// The codes of every split feature for a block of `n_obs` observations, feature-major:
 /// codes[f * n_obs + i]. The code of a numeric split feature is the number of its borders b
@@ -173,7 +188,8 @@ void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
 /// one-hot and CTR codes follow (see encode_categorical). X is the row-major block of
 /// `n_obs` input observations, cat_hashes the observations x n_categorical signed 32-bit
 /// hashes of their categorical values. Each backend has one.
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes);
 
 /// The slot of every observation's key in table q: slot[i] for the observations i of a block
 /// of `n_obs` observations, where hash[i] is observation i's hash of the table's projection.
@@ -198,28 +214,30 @@ using CtrLookup = void (*)(const OTEView& v, uint32_t q, const uint64_t* hash, s
 /// shared by all backends; `lookup` (the backend's ctr_lookup) finds them in
 /// the tables.
 void encode_categorical(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs,
-                        CtrLookup lookup, uint8_t* codes);
+                        CtrLookup lookup, const BlockScratch& s, uint8_t* codes);
 
 /// Adds the leaf values of every tree to the margins: margins is observations x K,
 /// float64, and keeps what it holds (see accumulate_tail for the rule).
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins);
 
 /// Leaf index of every observation of the block in every tree: out is observations x n_trees,
 /// row-major.
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out);
 
 }  // namespace scalar
 
 namespace avx2 {
 
 /// AVX2 versions of the scalar block kernels; bit-identical results.
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins);
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out);
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out);
 
 /// leaves_one with byte shuffles over 16-byte pieces of the observation's codes; also the
 /// avx512 backend's (AVX-512 CPUs have AVX2).
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx);
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx);
 
 }  // namespace avx2
 
@@ -227,9 +245,10 @@ namespace avx512 {
 
 /// AVX-512 versions of the scalar block kernels (F + BW + VL); bit-identical
 /// results.
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins);
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out);
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out);
 
 }  // namespace avx512
 
@@ -237,12 +256,14 @@ namespace avx512_vbmi {
 
 /// The AVX-512 kernels with VBMI and VNNI for the int8 path and the CTR codes;
 /// bit-identical results.
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins);
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out);
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out);
 
 /// leaves_one with one two-table byte permute per 8 trees (up to 128 split features).
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx);
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx);
 
 }  // namespace avx512_vbmi
 
@@ -250,8 +271,8 @@ namespace neon {
 
 /// NEON versions (AArch64) of the int8 accumulate and the leaf indices;
 /// bit-identical results. Float32 leaves and the encoding use the scalar code.
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins);
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out);
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins);
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out);
 
 }  // namespace neon
 

@@ -31,6 +31,7 @@ struct KernelTables {
   std::vector<uint32_t> border_begin;        // F + 1, into the borders
   std::vector<uint32_t> onehot_value_begin;  // G + 1, into the one-hot values
   std::vector<uint32_t> proj_elem_begin;     // P + 1, into the projection elements
+  uint32_t max_projection = 0;               // the elements of the longest projection
   std::vector<uint32_t> split_begin;         // T + 1, into the split arrays
   std::vector<uint32_t> leaf_begin;          // T + 1, into the leaves; tree t has 2^depth[t] * K values
 

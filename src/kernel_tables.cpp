@@ -144,6 +144,7 @@ KernelTables::KernelTables(const ObliviousTreeEnsemble& e) {
   border_begin = prefix_sums(e.border_count_.size(), [&](size_t f) { return e.border_count_[f]; });
   onehot_value_begin = prefix_sums(e.onehot_count_.size(), [&](size_t g) { return e.onehot_count_[g]; });
   proj_elem_begin = prefix_sums(e.proj_size_.size(), [&](size_t p) { return e.proj_size_[p]; });
+  for (const uint32_t n : e.proj_size_) max_projection = std::max(max_projection, n);
   build_ctr_hash_tables(e);
   split_begin = prefix_sums(T, [&](size_t t) { return e.depth_[t]; });
   build_split_conditions(e);

@@ -1014,6 +1014,72 @@ static void test_choose_levels() {
   CHECK(eq(boxwood::choose_levels(g, bytes, 16), {2u, 2u}));
 }
 
+// ----------------------------------------------------------- allocation tests
+
+size_t allocation_count();  // count_allocations.cpp
+
+// predict_margin, predict and leaf_index allocate nothing with a workspace from
+// make_workspace, and nothing after the first call with the thread's workspace:
+// on every backend, with float32 and int8 leaves, numeric, one-hot and CTR
+// features, a full and a partial (padded) block, and a dictionary-encoded
+// batch (whose first call hashes the dictionary).
+static void test_no_allocations() {
+  auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(cat_model_json());
+  const size_t n_cases = sizeof(kCatObs) / sizeof(CatObs);
+  const size_t n = 300;
+  std::vector<float> X(2 * n);
+  std::vector<std::string_view> cat(n);
+  std::vector<std::string_view> dict;
+  std::vector<uint32_t> codes(n);
+  for (size_t i = 0; i < n; ++i) {
+    const CatObs& o = kCatObs[i % n_cases];
+    X[2 * i] = o.x0;
+    X[2 * i + 1] = o.x1;
+    cat[i] = o.cat;
+    const auto it = std::find(dict.begin(), dict.end(), cat[i]);
+    codes[i] = static_cast<uint32_t>(it - dict.begin());
+    if (it == dict.end()) dict.push_back(cat[i]);
+  }
+  const boxwood::Batch B{std::span<const float>(X), n, {std::span<const std::string_view>(cat)}};
+  boxwood::Batch D{std::span<const float>(X), n, {std::span<const std::string_view>(dict)}};
+  D.categorical_codes = {std::span<const uint32_t>(codes)};
+  std::vector<double> m(n);
+  std::vector<double> p(n);
+  std::vector<uint8_t> li(2 * n);
+  const auto calls = [&](boxwood::Workspace* ws) {
+    if (ws != nullptr) {
+      e.predict_margin(B, m, *ws);
+      e.predict(B, p, *ws);
+      e.leaf_index(B, li, *ws);
+      e.predict_margin(D, m, *ws);
+      e.leaf_index(D, li, *ws);
+    } else {
+      e.predict_margin(B, m);
+      e.predict(B, p);
+      e.leaf_index(B, li);
+      e.predict_margin(D, m);
+      e.leaf_index(D, li);
+    }
+  };
+  for (const boxwood::LeafType lt : {boxwood::LeafType::Float32, boxwood::LeafType::Int8}) {
+    e.set_leaf_type(lt);
+    for (const std::string& name : boxwood::available_backends()) {
+      e.set_backend(name);
+      const size_t start = allocation_count();
+      boxwood::Workspace ws = e.make_workspace();
+      CHECK(allocation_count() > start);  // the counting works
+      e.predict_margin(D, m, ws);  // hashes the dictionary once
+      size_t before = allocation_count();
+      calls(&ws);
+      CHECK(allocation_count() == before);
+      calls(nullptr);  // the first calls with the thread's workspace may allocate
+      before = allocation_count();
+      calls(nullptr);
+      CHECK(allocation_count() == before);
+    }
+  }
+}
+
 int main() {
   test_json();
   test_cityhash();
@@ -1032,6 +1098,7 @@ int main() {
   test_fit();
   test_level_basis();
   test_choose_levels();
+  test_no_allocations();
   if (g_failures != 0) {
     std::printf("%d failure(s)\n", g_failures);
     return 1;

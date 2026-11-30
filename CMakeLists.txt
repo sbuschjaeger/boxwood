@@ -69,7 +69,7 @@ endif()
 
 if(BOXWOOD_TESTS)
   enable_testing()
-  add_executable(boxwood_test tests/cpp/boxwood_test.cpp)
+  add_executable(boxwood_test tests/cpp/boxwood_test.cpp tests/cpp/count_allocations.cpp)
   target_link_libraries(boxwood_test PRIVATE boxwood)
   target_include_directories(boxwood_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   if(NOT MSVC)

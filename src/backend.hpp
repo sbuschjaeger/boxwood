@@ -16,9 +16,10 @@ struct Backend {
   const char* name;
   bool (*available)();  // CPU check at run time
   size_t group_size;    // observations per vector group of the kernels (1 = scalar)
-  void (*encode)(const OTEView&, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
-  void (*accumulate)(const OTEView&, const uint8_t* codes, size_t n_obs, double* margins);
-  void (*leaf_index)(const OTEView&, const uint8_t* codes, size_t n_obs, uint8_t* out);
+  void (*encode)(const OTEView&, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch&,
+                 uint8_t* codes);
+  void (*accumulate)(const OTEView&, const uint8_t* codes, size_t n_obs, const BlockScratch&, double* margins);
+  void (*leaf_index)(const OTEView&, const uint8_t* codes, size_t n_obs, const BlockScratch&, uint8_t* out);
 };
 
 /// The first available backend of the table (fastest first), cached after the

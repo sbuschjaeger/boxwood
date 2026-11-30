@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 #include "backend.hpp"
 #include "cityhash.hpp"
@@ -54,36 +55,104 @@ void quantize_leaves(std::span<const float> w, std::span<const uint32_t> leaf_be
   }
 }
 
+/// Grows v to at least n values (never shrinks it, so a reused buffer stops allocating).
+template <class T>
+void grow(std::vector<T>& v, size_t n) {
+  if (v.size() < n) v.resize(n);
+}
+
 /// Checks the categorical columns of X (n_categorical spans of n values, or
 /// dictionary-encoded: n_categorical spans of n codes, each less than its
-/// dictionary's size) and returns the hash of every dictionary entry (empty
-/// when X is not dictionary-encoded), so each distinct value is hashed once.
-std::vector<std::vector<int32_t>> dictionary_hashes(const Batch& X, size_t n_categorical) {
+/// dictionary's size). For a dictionary-encoded X, writes the hash of every
+/// dictionary entry to hashes[c] (so each distinct value is hashed once) and
+/// returns true.
+bool dictionary_hashes(const Batch& X, size_t n_categorical, std::vector<std::vector<int32_t>>& hashes) {
   BW_CHECK(X.categorical.size() == n_categorical, "X.categorical size does not match n_categorical");
-  std::vector<std::vector<int32_t>> hashes;
   if (X.categorical_codes.empty()) {
     for (const std::span<const std::string_view>& col : X.categorical) {
       BW_CHECK(col.size() == X.n, "a categorical column does not have n values");
     }
-    return hashes;
+    return false;
   }
   BW_CHECK(X.categorical_codes.size() == n_categorical,
            "X.categorical_codes size does not match n_categorical");
+  grow(hashes, n_categorical);
   for (size_t c = 0; c < n_categorical; ++c) {
     const std::span<const uint32_t> codes = X.categorical_codes[c];
     const size_t size = X.categorical[c].size();
     BW_CHECK(codes.size() == X.n, "a categorical code column does not have n codes");
     BW_CHECK(std::all_of(codes.begin(), codes.end(), [&](uint32_t code) { return code < size; }),
              "a categorical code is not less than its dictionary's size");
-    hashes.emplace_back();
-    for (const std::string_view value : X.categorical[c]) {
-      hashes.back().push_back(static_cast<int32_t>(cat_hash(value)));
-    }
+    hashes[c].clear();
+    for (const std::string_view value : X.categorical[c]) hashes[c].push_back(static_cast<int32_t>(cat_hash(value)));
   }
-  return hashes;
+  return true;
+}
+
+/// The workspace of predict_margin, predict and leaf_index without one: one per
+/// thread, shared by all ensembles.
+Workspace& thread_workspace() {
+  thread_local Workspace ws;
+  return ws;
 }
 
 }  // namespace
+
+/// The buffers of one thread of a prediction call: the codes and categorical
+/// hashes of a block, the zero-padded copies of a block's input and output, and
+/// the kernels' scratch.
+struct ThreadBuffers {
+  std::vector<uint8_t> codes;
+  std::vector<int32_t> hashes;
+  std::vector<float> x_pad;
+  std::vector<double> margins_pad;
+  std::vector<uint8_t> leaves_pad;
+  std::vector<uint64_t> level;
+  std::vector<uint8_t> conds;
+  std::vector<uint64_t> masks;
+  std::vector<double> margins;
+  std::vector<uint8_t> leaves;
+  std::vector<int32_t> sums;
+
+  /// Grows the buffers to what a block of the model `v` needs.
+  void fit(const OTEView& v) {
+    grow(codes, kBlockSize * v.n_features);
+    grow(hashes, kBlockSize * v.n_categorical);
+    grow(x_pad, kBlockSize * v.n_numeric);
+    grow(margins_pad, kBlockSize * v.K);
+    grow(leaves_pad, kBlockSize * v.n_trees);
+    grow(level, (size_t{v.max_projection} + 1) * kBlockSize);
+    grow(conds, size_t{32} * v.n_conds);
+    grow(masks, size_t{v.n_conds});
+    grow(margins, size_t{64} * v.K);
+    grow(leaves, (size_t{v.n_trees} + 7) / 8 * 8);
+    grow(sums, kBlockSize * v.K);
+  }
+
+  BlockScratch scratch() {
+    return {level.data(), conds.data(), masks.data(), margins.data(), leaves.data(), sums.data()};
+  }
+
+  /// The padded output buffer of an output of type T.
+  template <class T>
+  std::vector<T>& out_pad() {
+    if constexpr (std::is_same_v<T, double>) {
+      return margins_pad;
+    } else {
+      return leaves_pad;
+    }
+  }
+};
+
+struct WorkspaceBuffers {
+  std::vector<std::vector<int32_t>> dict_hash;  // per categorical column of a dictionary-encoded batch
+  std::vector<ThreadBuffers> threads;           // one per thread of a call
+};
+
+Workspace::Workspace() : buffers_(std::make_unique<WorkspaceBuffers>()) {}
+Workspace::~Workspace() = default;
+Workspace::Workspace(Workspace&&) noexcept = default;
+Workspace& Workspace::operator=(Workspace&&) noexcept = default;
 
 void ObliviousTreeEnsemble::rebuild_derived() { tables_ = std::make_shared<const KernelTables>(*this); }
 
@@ -106,6 +175,7 @@ OTEView ObliviousTreeEnsemble::view() const {
   v.onehot_value_begin = t.onehot_value_begin.data();
   v.onehot_values = onehot_values_.data();
   v.n_projections = static_cast<uint32_t>(proj_size_.size());
+  v.max_projection = t.max_projection;
   v.proj_elem_begin = t.proj_elem_begin.data();
   v.elem_kind = elem_kind_.data();
   v.elem_column = elem_column_.data();
@@ -145,22 +215,22 @@ OTEView ObliviousTreeEnsemble::view() const {
 }
 
 template <class T, class Kernel>
-void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, size_t out_per_obs,
+void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, size_t out_per_obs, Workspace& ws,
                                           Kernel kernel) const {
   BW_CHECK(X.numeric.size() == X.n * n_numeric_, "X.numeric size does not match n * n_numeric");
-  const bool dict = !X.categorical_codes.empty();
-  const std::vector<std::vector<int32_t>> dict_hash = dictionary_hashes(X, n_categorical_);
+  WorkspaceBuffers& w = *ws.buffers_;
+  const bool dict = dictionary_hashes(X, n_categorical_, w.dict_hash);
   BW_CHECK(out.size() == X.n * out_per_obs, "output size does not match the number of observations");
   const Backend& be = backend_ != nullptr ? *backend_ : best_backend();
   const OTEView v = view();
   // Observations are encoded in blocks of kBlockSize, so the codes stay in cache for the
   // kernel. Each block writes only its own observations of the output, so threads can
   // take contiguous ranges of blocks, each with its own buffers.
-  const auto run = [&](size_t block_begin, size_t block_end) {
-    std::vector<uint8_t> codes;
-    std::vector<int32_t> hashes;
-    std::vector<float> x_pad;
-    std::vector<T> out_pad;
+  const auto run = [&](size_t thread, size_t block_begin, size_t block_end) {
+    ThreadBuffers& buf = w.threads[thread];
+    buf.fit(v);
+    const BlockScratch scratch = buf.scratch();
+    T* out_pad = buf.out_pad<T>().data();
     for (size_t i0 = block_begin * kBlockSize; i0 < std::min(X.n, block_end * kBlockSize); i0 += kBlockSize) {
       const size_t b = std::min(kBlockSize, X.n - i0);
       const float* Xb = X.numeric.data() + i0 * n_numeric_;
@@ -172,49 +242,59 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, siz
       const size_t partial = b % be.group_size;
       const size_t n_obs = partial >= kMinPadded ? b + be.group_size - partial : b;
       if (n_obs != b) {
-        x_pad.assign(n_obs * n_numeric_, 0.0f);
-        std::copy(Xb, Xb + b * n_numeric_, x_pad.begin());
-        Xb = x_pad.data();
-        out_pad.assign(n_obs * out_per_obs, T{});
-        std::copy(out_b, out_b + b * out_per_obs, out_pad.begin());
+        std::copy(Xb, Xb + b * n_numeric_, buf.x_pad.begin());
+        std::fill(buf.x_pad.begin() + b * n_numeric_, buf.x_pad.begin() + n_obs * n_numeric_, 0.0f);
+        Xb = buf.x_pad.data();
       }
       // The backends see no strings: each categorical value goes in as its hash
-      // (padding observations keep hash 0).
-      hashes.assign(n_obs * n_categorical_, 0);
+      // (padding observations get hash 0).
+      int32_t* hashes = buf.hashes.data();
+      std::fill(hashes, hashes + n_obs * n_categorical_, 0);
       for (size_t c = 0; c < n_categorical_; ++c) {
         for (size_t i = 0; i < b; ++i) {
-          hashes[i * n_categorical_ + c] = dict ? dict_hash[c][X.categorical_codes[c][i0 + i]]
+          hashes[i * n_categorical_ + c] = dict ? w.dict_hash[c][X.categorical_codes[c][i0 + i]]
                                                 : static_cast<int32_t>(cat_hash(X.categorical[c][i0 + i]));
         }
       }
-      codes.resize(n_obs * v.n_features);
-      be.encode(v, Xb, hashes.data(), n_obs, codes.data());
-      kernel(be, v, codes.data(), n_obs, n_obs != b ? out_pad.data() : out_b);
-      if (n_obs != b) std::copy(out_pad.begin(), out_pad.begin() + b * out_per_obs, out_b);
+      be.encode(v, Xb, hashes, n_obs, scratch, buf.codes.data());
+      kernel(be, v, buf.codes.data(), n_obs, scratch, n_obs != b ? out_pad : out_b);
+      if (n_obs != b) std::copy(out_pad, out_pad + b * out_per_obs, out_b);
     }
   };
   // At least 4 blocks per thread, so starting a thread costs little next to
   // its work.
   const size_t blocks = (X.n + kBlockSize - 1) / kBlockSize;
   const size_t n_threads = std::clamp<size_t>(blocks / kMinBlocksPerThread, 1, threads_);
+  if (w.threads.size() < n_threads) w.threads.resize(n_threads);
   if (n_threads == 1) {
-    run(0, blocks);
+    run(0, 0, blocks);
     return;
   }
   std::vector<std::jthread> pool;
   for (size_t t = 0; t < n_threads; ++t) {
-    pool.emplace_back(run, blocks * t / n_threads, blocks * (t + 1) / n_threads);
+    pool.emplace_back(run, t, blocks * t / n_threads, blocks * (t + 1) / n_threads);
   }
 }
 
 void ObliviousTreeEnsemble::predict_margin(const Batch& X, std::span<double> out) const {
-  for (size_t i = 0; i < out.size(); i += K_) std::copy(bias_.begin(), bias_.end(), out.begin() + i);
-  for_each_block(X, out, K_, [](const Backend& be, const OTEView& v, const uint8_t* codes, size_t n_obs,
-                                double* margins) { be.accumulate(v, codes, n_obs, margins); });
+  predict_margin(X, out, thread_workspace());
+}
+
+void ObliviousTreeEnsemble::predict_margin(const Batch& X, std::span<double> out, Workspace& ws) const {
+  for_each_block(X, out, K_, ws,
+                 [&](const Backend& be, const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s,
+                     double* margins) {
+                   for (size_t i = 0; i < n_obs; ++i) std::copy(bias_.begin(), bias_.end(), margins + i * K_);
+                   be.accumulate(v, codes, n_obs, s, margins);
+                 });
 }
 
 void ObliviousTreeEnsemble::predict(const Batch& X, std::span<double> out) const {
-  predict_margin(X, out);
+  predict(X, out, thread_workspace());
+}
+
+void ObliviousTreeEnsemble::predict(const Batch& X, std::span<double> out, Workspace& ws) const {
+  predict_margin(X, out, ws);
   switch (task_) {
     case Task::Regression:
       break;
@@ -237,9 +317,21 @@ void ObliviousTreeEnsemble::predict(const Batch& X, std::span<double> out) const
 }
 
 void ObliviousTreeEnsemble::leaf_index(const Batch& X, std::span<uint8_t> out) const {
-  const size_t T = depth_.size();
-  for_each_block(X, out, T, [](const Backend& be, const OTEView& v, const uint8_t* codes, size_t n_obs,
-                               uint8_t* leaves) { be.leaf_index(v, codes, n_obs, leaves); });
+  leaf_index(X, out, thread_workspace());
+}
+
+void ObliviousTreeEnsemble::leaf_index(const Batch& X, std::span<uint8_t> out, Workspace& ws) const {
+  for_each_block(X, out, depth_.size(), ws,
+                 [](const Backend& be, const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s,
+                    uint8_t* leaves) { be.leaf_index(v, codes, n_obs, s, leaves); });
+}
+
+Workspace ObliviousTreeEnsemble::make_workspace() const {
+  Workspace ws;
+  const OTEView v = view();
+  ws.buffers_->threads.resize(threads_);
+  for (ThreadBuffers& buf : ws.buffers_->threads) buf.fit(v);
+  return ws;
 }
 
 void ObliviousTreeEnsemble::set_backend(std::string_view name) {

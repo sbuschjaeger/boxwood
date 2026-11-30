@@ -148,30 +148,30 @@ void copy_margins(double* margins, uint32_t K, size_t i0, double* m, ObsOf obs_o
   }
 }
 
-void accumulate_float(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate_float(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   const uint32_t K = v.K;
   // The margins of one 64-observation group in lookup order: m[64k + 16q + j] is
   // output k of observation 4j + q (acc[2q] holds j < 8, acc[2q + 1] holds j >= 8).
   const auto obs_of = [](int p) { return 4 * (p % 16) + p / 16; };
-  Scratch<double> m(64 * static_cast<size_t>(K));
-  Scratch<uint64_t> masks(v.n_conds);
+  double* m = s.margins;
+  uint64_t* masks = s.masks;
   size_t i0 = 0;
   for (; i0 + 64 <= n_obs; i0 += 64) {
-    cond_masks(v, codes, n_obs, i0, masks.data());
-    copy_margins(margins, K, i0, m.data(), obs_of, true);
+    cond_masks(v, codes, n_obs, i0, masks);
+    copy_margins(margins, K, i0, m, obs_of, true);
     // With several outputs, the leaf bytes of up to 64 trees are computed once
     // for all of them; with one output they are computed where they are used.
     for (uint32_t t0 = 0; t0 < v.n_trees; t0 += 64) {
       const uint32_t t1 = min_u32(t0 + 64u, v.n_trees);
       __m512i idx[64];
       if (K > 1) {
-        for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_bytes64(v, masks.data(), t);
+        for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_bytes64(v, masks, t);
       }
       for (uint32_t k = 0; k < K; ++k) {
         __m512d acc[8];
-        for (int i = 0; i < 8; ++i) acc[i] = _mm512_loadu_pd(m.data() + 64 * k + 8 * i);
+        for (int i = 0; i < 8; ++i) acc[i] = _mm512_loadu_pd(m + 64 * k + 8 * i);
         for (uint32_t t = t0; t < t1; ++t) {
-          const __m512i ix = K > 1 ? idx[t - t0] : leaf_bytes64(v, masks.data(), t);
+          const __m512i ix = K > 1 ? idx[t - t0] : leaf_bytes64(v, masks, t);
           switch (v.depth[t]) {
             case 5: add_tree<1>(acc, v, ix, t, k); break;
             case 6: add_tree<2>(acc, v, ix, t, k); break;
@@ -180,12 +180,12 @@ void accumulate_float(const OTEView& v, const uint8_t* codes, size_t n_obs, doub
             default: add_tree<0>(acc, v, ix, t, k); break;  // depth 0..4
           }
         }
-        for (int i = 0; i < 8; ++i) _mm512_storeu_pd(m.data() + 64 * k + 8 * i, acc[i]);
+        for (int i = 0; i < 8; ++i) _mm512_storeu_pd(m + 64 * k + 8 * i, acc[i]);
       }
     }
-    copy_margins(margins, K, i0, m.data(), obs_of, false);
+    copy_margins(margins, K, i0, m, obs_of, false);
   }
-  scalar::accumulate_tail(v, codes, n_obs, i0, margins, kLeavesOne);
+  scalar::accumulate_tail(v, codes, n_obs, i0, s, margins, kLeavesOne);
 }
 
 /// table[idx] in 64 byte lanes from a table of 16 * P int8 codes: pshufb looks
@@ -263,7 +263,7 @@ void add_four(__m512i* sum, const __m512i* q, uint32_t mult) {
 #endif
 }
 
-void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   const uint32_t K = v.K;
   // The float64 sums of sum[i] are stored at m[64k + 16i + 8h + e]: h = 0
   // is the low half of sum[i] (128-bit lanes 0 and 1), h = 1 the high half,
@@ -272,19 +272,19 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
     const int i = p / 16, h = p / 8 % 2, e = p % 8;
     return 16 * (2 * h + e / 4) + 4 * i + e % 4;
   };
-  Scratch<double> m(64 * static_cast<size_t>(K));
-  Scratch<uint64_t> masks(v.n_conds);
+  double* m = s.margins;
+  uint64_t* masks = s.masks;
   size_t i0 = 0;
   for (; i0 + 64 <= n_obs; i0 += 64) {
-    cond_masks(v, codes, n_obs, i0, masks.data());
-    copy_margins(margins, K, i0, m.data(), obs_of, true);
+    cond_masks(v, codes, n_obs, i0, masks);
+    copy_margins(margins, K, i0, m, obs_of, true);
     for (uint32_t t0 = 0; t0 < v.n_trees; t0 += kInt8TreeBlock) {
       const uint32_t t1 = min_u32(t0 + kInt8TreeBlock, v.n_trees);
       // The leaf bytes of the block's trees, computed once for all outputs;
       // a block's last group may have fewer than four trees: the missing ones
       // add zero codes with multiplier 0.
       __m512i idx[kInt8TreeBlock];
-      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_bytes64(v, masks.data(), t);
+      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_bytes64(v, masks, t);
       const __m512d unit = _mm512_set1_pd(v.block_unit[t0 / kInt8TreeBlock]);
       for (uint32_t k = 0; k < K; ++k) {
         __m512i sum[4] = {};
@@ -303,7 +303,7 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
         }
         // unit * sum is exact; the add is the one rounding, as in the scalar code.
         for (int i = 0; i < 4; ++i) {
-          double* mi = m.data() + 64 * k + 16 * i;
+          double* mi = m + 64 * k + 16 * i;
           const __m512d lo = _mm512_cvtepi32_pd(_mm512_castsi512_si256(sum[i]));
           const __m512d hi = _mm512_cvtepi32_pd(_mm512_extracti64x4_epi64(sum[i], 1));
           _mm512_storeu_pd(mi, _mm512_add_pd(_mm512_loadu_pd(mi), _mm512_mul_pd(unit, lo)));
@@ -311,9 +311,9 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
         }
       }
     }
-    copy_margins(margins, K, i0, m.data(), obs_of, false);
+    copy_margins(margins, K, i0, m, obs_of, false);
   }
-  scalar::accumulate_tail(v, codes, n_obs, i0, margins, kLeavesOne);
+  scalar::accumulate_tail(v, codes, n_obs, i0, s, margins, kLeavesOne);
 }
 
 void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* codes) {
@@ -404,42 +404,44 @@ void ctr_lookup(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs
 
 }  // namespace
 
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes) {
   encode_numeric(v, X, n_obs, codes);
 #if BOXWOOD_AVX512_VBMI
-  scalar::encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, codes);
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, s, codes);
 #else
-  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, codes);
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, s, codes);
 #endif
 }
 
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   if (v.leaf_type == LeafType::Int8) {
-    accumulate_int8(v, codes, n_obs, margins);
+    accumulate_int8(v, codes, n_obs, s, margins);
   } else {
-    accumulate_float(v, codes, n_obs, margins);
+    accumulate_float(v, codes, n_obs, s, margins);
   }
 }
 
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out) {
   const uint32_t T = v.n_trees;
-  Scratch<uint64_t> masks(v.n_conds);
+  uint64_t* masks = s.masks;
   size_t i0 = 0;
   for (; i0 + 64 <= n_obs; i0 += 64) {
-    cond_masks(v, codes, n_obs, i0, masks.data());
+    cond_masks(v, codes, n_obs, i0, masks);
     for (uint32_t t = 0; t < T; ++t) {
       alignas(64) uint8_t idx[64];
-      _mm512_store_si512(reinterpret_cast<void*>(idx), leaf_bytes64(v, masks.data(), t));
+      _mm512_store_si512(reinterpret_cast<void*>(idx), leaf_bytes64(v, masks, t));
       for (int j = 0; j < 64; ++j) out[(i0 + static_cast<size_t>(j)) * T + t] = idx[j];
     }
   }
-  scalar::leaf_index_tail(v, codes, n_obs, i0, out, kLeavesOne);
+  scalar::leaf_index_tail(v, codes, n_obs, i0, s, out, kLeavesOne);
 }
 
 #if BOXWOOD_AVX512_VBMI
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx) {
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx) {
   if (v.slot_feature == nullptr) {
-    scalar::leaves_one(v, codes, n_obs, i, idx);
+    scalar::leaves_one(v, codes, n_obs, i, s, idx);
     return;
   }
   // The observation's codes in 4 registers; a byte permute of two of them reads the codes of the 64 slots

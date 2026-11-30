@@ -4,7 +4,6 @@
 #include "kernels.hpp"
 
 #include <algorithm>
-#include <vector>
 
 namespace boxwood {
 namespace scalar {
@@ -101,7 +100,7 @@ void ctr_lookup(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs
 }
 
 void encode_categorical(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs,
-                        CtrLookup lookup, uint8_t* codes) {
+                        CtrLookup lookup, const BlockScratch& s, uint8_t* codes) {
   const uint32_t F = v.n_numeric_features;
   for (uint32_t g = 0; g < v.n_onehot; ++g) {
     const int32_t* b = v.onehot_values + v.onehot_value_begin[g];
@@ -117,20 +116,17 @@ void encode_categorical(const OTEView& v, const float* X, const int32_t* cat_has
   // elements of the current projection (level 0: 0, the start of the hash);
   // the tables come in an order where each projection only adds the elements
   // after the prefix it shares with the one before (see table_order).
-  uint32_t max_size = 0;
-  for (uint32_t p = 0; p < v.n_projections; ++p) {
-    max_size = std::max(max_size, v.proj_elem_begin[p + 1] - v.proj_elem_begin[p]);
-  }
-  std::vector<uint64_t> level((max_size + 1) * n_obs, 0);
+  uint64_t* level = s.level;
+  std::fill(level, level + (size_t{v.max_projection} + 1) * n_obs, uint64_t{0});
   for (uint32_t j = 0; j < v.n_tables; ++j) {
     const uint32_t q = v.table_order[j];
     const uint32_t p = v.table_projection[q];
     const uint32_t first = v.proj_elem_begin[p];
     const uint32_t size = v.proj_elem_begin[p + 1] - first;
     for (uint32_t d = v.table_shared[j]; d < size; ++d) {
-      mix_element(v, X, cat_hashes, n_obs, first + d, level.data() + d * n_obs, level.data() + (d + 1) * n_obs);
+      mix_element(v, X, cat_hashes, n_obs, first + d, level + d * n_obs, level + (d + 1) * n_obs);
     }
-    lookup(v, q, level.data() + size * n_obs, n_obs, codes);
+    lookup(v, q, level + size * n_obs, n_obs, codes);
   }
 }
 

@@ -231,21 +231,21 @@ void add_block(const OTEView& v, uint32_t t0, uint32_t nb, uint32_t k, const uin
   }
 }
 
-void accumulate_float(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
-  Scratch<uint8_t> conds(32 * static_cast<size_t>(v.n_conds));
+void accumulate_float(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
+  uint8_t* conds = s.conds;
   size_t i0 = 0;
   for (; i0 + 32 <= n_obs; i0 += 32) {
-    cond_vecs(v, codes, n_obs, i0, conds.data());
+    cond_vecs(v, codes, n_obs, i0, conds);
     for (uint32_t t0 = 0; t0 < v.n_trees; t0 += kTreeBlock) {
       const uint32_t nb = min_u32(kTreeBlock, v.n_trees - t0);
       alignas(32) uint8_t idx[kTreeBlock][32];
       for (uint32_t b = 0; b < nb; ++b) {
-        _mm256_store_si256(reinterpret_cast<__m256i*>(idx[b]), leaf_vec(v, conds.data(), t0 + b));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(idx[b]), leaf_vec(v, conds, t0 + b));
       }
       for (uint32_t k = 0; k < v.K; ++k) add_block(v, t0, nb, k, idx, margins + i0 * v.K + k);
     }
   }
-  scalar::accumulate_tail(v, codes, n_obs, i0, margins, leaves_one);
+  scalar::accumulate_tail(v, codes, n_obs, i0, s, margins, leaves_one);
 }
 
 /// Adds q[j] * mult[j] of four trees to the int32 sums of 32 observations, where q[j]
@@ -269,13 +269,13 @@ void add_four(__m256i* sum, const __m256i* q, uint32_t mult) {
   }
 }
 
-void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   const uint32_t K = v.K;
   // Observation of element e of the float64 sums of sum[i]'s low half (h = 0) and
   // high half (h = 1): observations 4i + e, then 16 + 4i + e. The margins of one
   // 32-observation group are kept in that order: m[32k + 8i + 4h + e].
   const auto obs_of = [](int i, int h, int e) { return 16 * h + 4 * i + e; };
-  Scratch<double> m(32 * static_cast<size_t>(K));
+  double* m = s.margins;
   // Copies the margins of the group at i0 into m (in) or back.
   const auto copy_margins = [&](size_t i0, bool in) {
     for (uint32_t k = 0; k < K; ++k) {
@@ -294,10 +294,10 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
       }
     }
   };
-  Scratch<uint8_t> conds(32 * static_cast<size_t>(v.n_conds));
+  uint8_t* conds = s.conds;
   size_t i0 = 0;
   for (; i0 + 32 <= n_obs; i0 += 32) {
-    cond_vecs(v, codes, n_obs, i0, conds.data());
+    cond_vecs(v, codes, n_obs, i0, conds);
     copy_margins(i0, true);
     for (uint32_t t0 = 0; t0 < v.n_trees; t0 += kInt8TreeBlock) {
       const uint32_t t1 = min_u32(t0 + kInt8TreeBlock, v.n_trees);
@@ -305,7 +305,7 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
       // a block's last group may have fewer than four trees: the missing ones
       // add zero codes with multiplier 0.
       __m256i idx[kInt8TreeBlock];
-      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_vec(v, conds.data(), t);
+      for (uint32_t t = t0; t < t1; ++t) idx[t - t0] = leaf_vec(v, conds, t);
       const __m256d unit = _mm256_set1_pd(v.block_unit[t0 / kInt8TreeBlock]);
       for (uint32_t k = 0; k < K; ++k) {
         __m256i sum[4] = {};
@@ -324,7 +324,7 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
         }
         // unit * sum is exact; the add is the one rounding, as in the scalar code.
         for (int i = 0; i < 4; ++i) {
-          double* mi = m.data() + 32 * k + 8 * i;
+          double* mi = m + 32 * k + 8 * i;
           const __m256d lo = _mm256_cvtepi32_pd(_mm256_castsi256_si128(sum[i]));
           const __m256d hi = _mm256_cvtepi32_pd(_mm256_extracti128_si256(sum[i], 1));
           _mm256_storeu_pd(mi, _mm256_add_pd(_mm256_loadu_pd(mi), _mm256_mul_pd(unit, lo)));
@@ -334,42 +334,44 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
     }
     copy_margins(i0, false);
   }
-  scalar::accumulate_tail(v, codes, n_obs, i0, margins, leaves_one);
+  scalar::accumulate_tail(v, codes, n_obs, i0, s, margins, leaves_one);
 }
 
 }  // namespace
 
-void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& s,
+            uint8_t* codes) {
   encode_numeric(v, X, n_obs, codes);
-  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, codes);
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, s, codes);
 }
 
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, double* margins) {
   if (v.leaf_type == LeafType::Int8) {
-    accumulate_int8(v, codes, n_obs, margins);
+    accumulate_int8(v, codes, n_obs, s, margins);
   } else {
-    accumulate_float(v, codes, n_obs, margins);
+    accumulate_float(v, codes, n_obs, s, margins);
   }
 }
 
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, const BlockScratch& s, uint8_t* out) {
   const uint32_t T = v.n_trees;
-  Scratch<uint8_t> conds(32 * static_cast<size_t>(v.n_conds));
+  uint8_t* conds = s.conds;
   size_t i0 = 0;
   for (; i0 + 32 <= n_obs; i0 += 32) {
-    cond_vecs(v, codes, n_obs, i0, conds.data());
+    cond_vecs(v, codes, n_obs, i0, conds);
     for (uint32_t t = 0; t < T; ++t) {
       alignas(32) uint8_t idx[32];
-      _mm256_store_si256(reinterpret_cast<__m256i*>(idx), leaf_vec(v, conds.data(), t));
+      _mm256_store_si256(reinterpret_cast<__m256i*>(idx), leaf_vec(v, conds, t));
       for (int j = 0; j < 32; ++j) out[(i0 + static_cast<size_t>(j)) * T + t] = idx[j];
     }
   }
-  scalar::leaf_index_tail(v, codes, n_obs, i0, out, leaves_one);
+  scalar::leaf_index_tail(v, codes, n_obs, i0, s, out, leaves_one);
 }
 
-void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx) {
+void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& s,
+                uint8_t* idx) {
   if (v.slot_feature == nullptr) {
-    scalar::leaves_one(v, codes, n_obs, i, idx);
+    scalar::leaves_one(v, codes, n_obs, i, s, idx);
     return;
   }
   // The observation's codes in 16-byte pieces: a slot reads byte feature & 15 of piece feature >> 4,
