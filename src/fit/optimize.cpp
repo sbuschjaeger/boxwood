@@ -152,11 +152,14 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
   std::vector<double> margin(n * n_outputs), Fc(n_outputs), g(n * n_outputs), h(n * n_outputs), trial_g(n * n_outputs),
       trial_h(n * n_outputs);
   for (size_t i = 0; i < n; ++i) margin_from_theta(f, &leaf[i * T], theta.data(), &margin[i * n_outputs]);
-  // Mean weighted loss with the margins moved by c * step[slot(i) + k].
-  const auto data_loss = [&](const auto& slot, const std::vector<double>& step, double c) {
+  // The offset of every observation's leaf in the current block (0 for the bias), gathered once per block: the
+  // strided bytes leaf[i * T + b] are read once instead of in every pass over the block.
+  std::vector<uint32_t> slot(n, 0);
+  // Mean weighted loss with the margins moved by c * step[slot[i] + k].
+  const auto data_loss = [&](const std::vector<double>& step, double c) {
     double sum = 0.0;
     for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < n_outputs; ++k) Fc[k] = margin[i * n_outputs + k] + c * step[slot(i) + k];
+      for (uint32_t k = 0; k < n_outputs; ++k) Fc[k] = margin[i * n_outputs + k] + c * step[slot[i] + k];
       double l;
       Loss::eval(Fc.data(), &y[i * n_outputs], n_outputs, l, &trial_g[i * n_outputs], &trial_h[i * n_outputs]);
       sum += s[i] * l;
@@ -164,7 +167,7 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
     return sum / weight_sum;
   };
   const std::vector<double> no_step(n_outputs, 0.0);
-  double data = data_loss([](size_t) { return size_t{0}; }, no_step, 0.0);
+  double data = data_loss(no_step, 0.0);
   g.swap(trial_g);
   h.swap(trial_h);
   double pen = penalty(f, theta);
@@ -172,6 +175,16 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
   double objective = objective_start;
   FitLoop loop(f.stop, theta, objective_start);
   std::vector<double> grad, curv, step;  // of one block, reused across blocks
+  // With h = 1 (squared loss) the curvature sum of a leaf is its weight sum, the same in every sweep: computed
+  // once, in the order of the observations as in a sweep, so the bits are those of a sweep.
+  std::vector<double> weight_sums;
+  if constexpr (Loss::unit_curvature) {
+    weight_sums.assign(f.total + n_outputs, 0.0);
+    for (uint32_t t = 0; t < T; ++t) {
+      for (size_t i = 0; i < n; ++i) weight_sums[f.leaf_begin[t] + size_t{leaf[i * T + t]} * n_outputs] += s[i];
+    }
+    for (size_t i = 0; i < n; ++i) weight_sums[f.total] += s[i];
+  }
 
   while (loop.running()) {
     const double objective_before = objective;
@@ -179,13 +192,20 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
       const bool is_bias = b == T;
       const size_t off = is_bias ? f.total : f.leaf_begin[b];
       const size_t len = is_bias ? n_outputs : f.leaf_begin[b + 1] - f.leaf_begin[b];
-      const auto slot = [&](size_t i) { return is_bias ? size_t{0} : size_t{leaf[i * T + b]} * n_outputs; };
+      for (size_t i = 0; i < n; ++i) slot[i] = is_bias ? 0 : uint32_t{leaf[i * T + b]} * n_outputs;
       grad.assign(len, 0.0);
-      curv.assign(len, 0.0);
-      for (size_t i = 0; i < n; ++i) {
-        for (uint32_t k = 0; k < n_outputs; ++k) {
-          grad[slot(i) + k] += s[i] * g[i * n_outputs + k];
-          curv[slot(i) + k] += s[i] * h[i * n_outputs + k];
+      if constexpr (Loss::unit_curvature) {
+        for (size_t i = 0; i < n; ++i) {
+          for (uint32_t k = 0; k < n_outputs; ++k) grad[slot[i] + k] += s[i] * g[i * n_outputs + k];
+        }
+        curv.assign(weight_sums.begin() + off, weight_sums.begin() + off + len);
+      } else {
+        curv.assign(len, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+          for (uint32_t k = 0; k < n_outputs; ++k) {
+            grad[slot[i] + k] += s[i] * g[i * n_outputs + k];
+            curv[slot[i] + k] += s[i] * h[i * n_outputs + k];
+          }
         }
       }
       const double lam = is_bias ? 0.0 : f.lambda;
@@ -197,7 +217,7 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
       }
       for (int bt = 0; bt <= (Loss::line_search ? 10 : 0); ++bt) {
         const double c = std::ldexp(1.0, -bt);
-        const double data_c = data_loss(slot, step, c);
+        const double data_c = data_loss(step, c);
         double pen_c = pen;
         for (size_t j = 0; is_bias == false && j < len; ++j) {
           const double d0 = theta[off + j] - f.anchor[off + j];
@@ -207,7 +227,7 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
         if (!Loss::line_search || data_c + pen_c <= data + pen) {
           for (size_t j = 0; j < len; ++j) theta[off + j] += c * step[j];
           for (size_t i = 0; i < n; ++i) {
-            for (uint32_t k = 0; k < n_outputs; ++k) margin[i * n_outputs + k] += c * step[slot(i) + k];
+            for (uint32_t k = 0; k < n_outputs; ++k) margin[i * n_outputs + k] += c * step[slot[i] + k];
           }
           g.swap(trial_g);
           h.swap(trial_h);

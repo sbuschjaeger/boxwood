@@ -15,17 +15,20 @@ namespace boxwood {
 /// `eval` writes the loss value, g = dloss/dF_k and h = d2loss/dF_k^2 for every
 /// output k, reading `margin` and the target `y` (n_outputs values each).
 struct Squared {
-  static constexpr bool line_search = false;  // the Newton step is exact
+  static constexpr bool line_search = false;    // the Newton step is exact
+  static constexpr bool unit_curvature = true;  // h = 1 for every margin
   static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
 };
 
 struct Logistic {
   static constexpr bool line_search = true;
+  static constexpr bool unit_curvature = false;
   static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
 };
 
 struct Softmax {
   static constexpr bool line_search = true;
+  static constexpr bool unit_curvature = false;
   static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
 };
 
