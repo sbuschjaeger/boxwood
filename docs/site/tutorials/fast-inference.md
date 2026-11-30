@@ -49,7 +49,8 @@ ote.set_backend("")                       # back to the best one
 ## Threads
 
 Prediction runs on one thread by default. `set_threads(n)` splits the observations into ranges of 256-observation blocks, one
-range per thread (`0` = one thread per hardware thread). The result does not depend on the number of threads.
+range per thread (`0` = one thread per hardware thread). The result does not depend on the number of threads. The
+threads are started once, by `set_threads`, and wait between calls, so a call does not pay for starting them.
 
 ```python
 ote.set_threads(8)
@@ -57,8 +58,8 @@ print("8 threads", best_ms(lambda: ote.predict_margin(X)))
 ote.set_threads(1)
 ```
 
-Inputs of fewer than 1,024 observations per thread use fewer threads, because starting a thread costs more than it
-saves.
+Inputs of fewer than 1,024 observations per thread use fewer threads, because handing a small range to another
+thread costs more than it saves.
 
 ## Int8 leaves
 

@@ -12,7 +12,13 @@ feature next to each other), so one vector load reads the codes of 32 (AVX2) or 
 A block's codes are a few kB and stay in the L1 cache while all trees run over them.
 
 Threads (`set_threads`) take contiguous ranges of blocks; each block writes only its own observations of the output, so
-the threads share nothing but the read-only model.
+the threads share nothing but the read-only model. The threads are a pool started by `set_threads`: they wait between
+calls, and the calling thread takes a range too.
+
+A call allocates no memory once it is warm: everything it needs besides the model (the codes of a block, the hashes
+of the categorical values, the condition results and partial sums of the kernels) lives in a workspace sized from the
+model, one per thread, reused by every call (see the [C++ how-to](../how-to/cpp.md)). The model itself is never
+written during prediction.
 
 ## Shared split conditions
 

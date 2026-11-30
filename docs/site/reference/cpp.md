@@ -35,13 +35,29 @@ collects them. See [Use boxwood from C++](../how-to/cpp.md) for a complete progr
 All three throw `Error` if `X.numeric.size() != X.n * n_numeric`, the categorical columns do not have the right
 count and length (dictionary-encoded: a code is not less than its dictionary's size), or `out` has the wrong size.
 
+Each of the three also takes a `Workspace&` as last argument. Without one, a call uses a workspace of the calling
+thread (one per thread, shared by all ensembles, kept until the thread ends), so repeated calls allocate nothing after
+the first.
+
+`Workspace make_workspace() const`
+:   A workspace with room for every call of this ensemble with its current thread count, so those calls allocate
+    nothing; only a dictionary-encoded batch still allocates on its first call, for the hashes of its dictionaries.
+
+`class Workspace`
+:   The scratch memory of the prediction functions. It grows (allocates) only when a call needs more than it holds:
+    a model with more features, split conditions or trees, more threads, or larger dictionaries. It keeps nothing
+    from one call to the next, so one workspace can serve several ensembles, but not two calls at the same time.
+    Movable, not copyable.
+
 `void set_backend(std::string_view name)`
 :   `"scalar"`, `"avx2"`, `"avx512"`, `"avx512_vbmi"`, `"neon"`; `""` picks the best one for this CPU. Throws `Error` for an unknown or
     unavailable backend. Not serialized.
 
 `void set_threads(unsigned n)`
-:   Threads for the three prediction functions (default 1; 0 = one per hardware thread). Results do not depend
-    on the number of threads. Not serialized.
+:   Threads for the three prediction functions (default 1; 0 = one per hardware thread). `n > 1` starts `n - 1`
+    worker threads that wait between calls (the calling thread is the n-th), so a call starts no thread. Copies of
+    the ensemble share the workers until `set_threads` is called on one; a call that finds them busy with another
+    call runs on its calling thread alone. Results do not depend on the number of threads. Not serialized.
 
 `void set_leaf_type(LeafType type)`
 :   Store the leaves as `Float32` or `Int8` ([int8 rule](../explanations/numerics.md)). Part of the serialized

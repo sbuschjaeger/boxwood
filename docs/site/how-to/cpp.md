@@ -106,4 +106,22 @@ Every check happens at the API boundary (import, `from_bytes`, the shapes of the
 `set_threads(n)` and `set_backend("avx2")` work as in Python (see [Fast inference](../tutorials/fast-inference.md)).
 A const `ObliviousTreeEnsemble` can be shared between threads for prediction.
 
+## Predict without allocating
+
+After its first call on a thread, a prediction allocates no memory: its scratch memory is a workspace of the
+calling thread. For a latency-critical loop that should not allocate at all, not even on the first call, make the
+workspace up front and pass it to every call:
+
+```cpp
+boxwood::Workspace ws = ote.make_workspace();  // after set_threads, set_backend, set_leaf_type
+std::vector<float> row(ote.info().n_numeric);
+std::vector<double> margin(ote.n_outputs());
+for (;;) {
+  // ... fill row with the next observation ...
+  ote.predict_margin(boxwood::Batch{std::span<const float>(row), 1}, margin, ws);
+}
+```
+
+A workspace serves one call at a time; give each thread its own.
+
 The full C++ API is in the [C++ reference](../reference/cpp.md).
