@@ -77,7 +77,7 @@ def test_update_without_a_fit(trained):
 
 @pytest.mark.parametrize("optimizer", ["adam", "tree_newton"])
 def test_pickle_continues_identically(trained, optimizer):
-    """A pickled estimator continues the update bit-identically."""
+    """A pickled ensemble continues the update bit-identically."""
     X = make_X(n=200, seed=5)
     y = make_y("Logloss", X, seed=5)
     js = trained("upd_ser", X, y, loss_function="Logloss")
@@ -111,7 +111,7 @@ def test_adam_state_continues(trained):
     assert A.optimizer_.t == 7
 
     # The kept state is what the next update uses: continuing the mid-stream
-    # estimator reaches the same bytes as A.
+    # ensemble reaches the same bytes as A.
     C = pickle.loads(after_one)
     C.update(X, y, steps=1)
     assert C.to_bytes() == A.to_bytes()
@@ -160,19 +160,3 @@ def test_update_errors(trained):
         ote.update(X, y, steps=0)
     with pytest.raises(ValueError):
         ote.update(X, y[:-1], steps=1)  # wrong y length
-
-
-def test_classifier_update_label_check():
-    """A label not in classes_ raises ValueError; known labels update fine."""
-    X = make_X(n=120, seed=31)
-    y = make_y("Logloss", X, seed=31)
-    clf = bw.BoxwoodClassifier(catboost_params=dict(iterations=25, depth=3),
-                               strategy="fixed", optimizer="tree_newton")
-    clf.fit(X, y)
-    before = clf.ensemble_.to_bytes()
-    assert clf.update(X, y, steps=1) is clf
-    assert clf.ensemble_.to_bytes() != before
-    bad = np.array(y, copy=True)
-    bad[0] = 5.0
-    with pytest.raises(ValueError):
-        clf.update(X, bad, steps=1)

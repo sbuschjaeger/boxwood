@@ -14,12 +14,6 @@ directly (`import boxwood as bw; bw.ObliviousTreeEnsemble`).
     `"gradient_descent"` and `"adam"` work as well). `GradientDescent` and `Adam` have a `learning_rate`
     (defaults 1.0 and 0.01); `Adam` also its state `t`, `m` and `v`.
 
-## Estimators
-
-::: boxwood.estimators.BoxwoodClassifier
-
-::: boxwood.estimators.BoxwoodRegressor
-
 ## Helpers
 
 ::: boxwood.ensemble.category_strings

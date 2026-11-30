@@ -22,7 +22,6 @@ nav = [
   ] },
   { "How to" = [
     "how-to/index.md",
-    { "Use the scikit-learn estimators" = "how-to/estimators.md" },
     { "Fit on data larger than memory" = "how-to/large-data.md" },
     { "Save and load a model" = "how-to/save-load.md" },
     { "Use boxwood from C++" = "how-to/cpp.md" },

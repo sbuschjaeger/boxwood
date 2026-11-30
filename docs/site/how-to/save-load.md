@@ -1,6 +1,6 @@
 # Save and load a model
 
-An `ObliviousTreeEnsemble` pickles, and so do the estimators; joblib works as well.
+An `ObliviousTreeEnsemble` pickles, with the state of its last fit; joblib works as well.
 
 ```python
 import pickle

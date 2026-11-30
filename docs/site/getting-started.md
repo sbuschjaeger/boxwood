@@ -9,7 +9,7 @@ python -m pip install .
 ```
 
 pip builds the C++ extension with CMake (through scikit-build-core, in `build/pip`) and installs `numpy`,
-`pandas`, `scikit-learn` and `catboost` with it. On Python 3.11 and newer, the same command installs
+`pandas` and `catboost` with it. On Python 3.11 and newer, the same command installs
 Zensical and its API documentation dependencies. From the repository root, run `python -m zensical serve`
 for a live preview or `python -m zensical build --clean` to generate HTML in `build/site`.
 

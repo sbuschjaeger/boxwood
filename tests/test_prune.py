@@ -228,7 +228,7 @@ def test_removed_tree_folds_into_bias(one_tree):
     assert np.allclose(m, expected, rtol=1e-5, atol=1e-5)
 
 
-# 6. Pickle round trip of a pruned ensemble; the estimators accept split_budget.
+# 6. Pickle round trip of a pruned ensemble.
 
 
 @pytest.mark.parametrize("model_name", ["num_model", "cat_model"])
@@ -244,34 +244,3 @@ def test_pickle_round_trip(request, model_name):
     again = pickle.loads(pickle.dumps(ote))
     assert again.to_bytes() == data
     assert np.array_equal(again.predict_margin(X), ote.predict_margin(X))
-
-
-def test_estimator_split_budget():
-    rng = np.random.default_rng(31)
-    n = 400
-    X = pd.DataFrame({
-        "a": rng.normal(size=n),
-        "b": rng.normal(size=n),
-        "c1": rng.choice(list("abcd"), n),
-    })
-    y = (X["a"] - X["b"] + X["c1"].map({"a": 1.0, "b": 0.0, "c": -1.0, "d": 0.5})).to_numpy()
-    est = bw.BoxwoodRegressor(
-        catboost_params={"iterations": 30, "depth": 4, "thread_count": 2}, split_budget=15)
-    est.fit(X, y)
-    rep = est.fit_report_
-    assert rep["splits_used"] <= 15
-    assert est.ensemble_.info()["n_splits"] == rep["splits_used"]
-    assert est.get_params()["split_budget"] == 15
-
-
-def test_estimator_max_bytes():
-    rng = np.random.default_rng(32)
-    n = 400
-    X = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n)})
-    y = (X["a"] - X["b"]).to_numpy()
-    params = {"iterations": 60, "depth": 4, "thread_count": 2}
-    full = bw.BoxwoodRegressor(catboost_params=params).fit(X, y)
-    B = len(full.ensemble_.to_bytes()) // 2
-    est = bw.BoxwoodRegressor(catboost_params=params, max_bytes=B).fit(X, y)
-    assert len(est.ensemble_.to_bytes()) <= B
-    assert est.ensemble_.info()["leaf_type"] == "int8"
