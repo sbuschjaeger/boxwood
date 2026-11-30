@@ -316,8 +316,6 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
   scalar::accumulate_tail(v, codes, n_obs, i0, margins, kLeavesOne);
 }
 
-}  // namespace
-
 void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* codes) {
   const __m512i seq =
       _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
@@ -362,29 +360,6 @@ void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* cod
   scalar::encode_numeric_tail(v, X, n_obs, full, codes);
 }
 
-void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
-  if (v.leaf_type == LeafType::Int8) {
-    accumulate_int8(v, codes, n_obs, margins);
-  } else {
-    accumulate_float(v, codes, n_obs, margins);
-  }
-}
-
-void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
-  const uint32_t T = v.n_trees;
-  Scratch<uint64_t> masks(v.n_conds);
-  size_t i0 = 0;
-  for (; i0 + 64 <= n_obs; i0 += 64) {
-    cond_masks(v, codes, n_obs, i0, masks.data());
-    for (uint32_t t = 0; t < T; ++t) {
-      alignas(64) uint8_t idx[64];
-      _mm512_store_si512(reinterpret_cast<void*>(idx), leaf_bytes64(v, masks.data(), t));
-      for (int j = 0; j < 64; ++j) out[(i0 + static_cast<size_t>(j)) * T + t] = idx[j];
-    }
-  }
-  scalar::leaf_index_tail(v, codes, n_obs, i0, out, kLeavesOne);
-}
-
 #if BOXWOOD_AVX512_VBMI
 void ctr_lookup(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs, uint8_t* codes) {
   uint32_t slot[kBlockSize];
@@ -425,7 +400,43 @@ void ctr_lookup(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs
   }
   scalar::ctr_codes_tail(v, q, slot, n_obs, i0, codes);
 }
+#endif
 
+}  // namespace
+
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
+  encode_numeric(v, X, n_obs, codes);
+#if BOXWOOD_AVX512_VBMI
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, codes);
+#else
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, codes);
+#endif
+}
+
+void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
+  if (v.leaf_type == LeafType::Int8) {
+    accumulate_int8(v, codes, n_obs, margins);
+  } else {
+    accumulate_float(v, codes, n_obs, margins);
+  }
+}
+
+void leaf_index(const OTEView& v, const uint8_t* codes, size_t n_obs, uint8_t* out) {
+  const uint32_t T = v.n_trees;
+  Scratch<uint64_t> masks(v.n_conds);
+  size_t i0 = 0;
+  for (; i0 + 64 <= n_obs; i0 += 64) {
+    cond_masks(v, codes, n_obs, i0, masks.data());
+    for (uint32_t t = 0; t < T; ++t) {
+      alignas(64) uint8_t idx[64];
+      _mm512_store_si512(reinterpret_cast<void*>(idx), leaf_bytes64(v, masks.data(), t));
+      for (int j = 0; j < 64; ++j) out[(i0 + static_cast<size_t>(j)) * T + t] = idx[j];
+    }
+  }
+  scalar::leaf_index_tail(v, codes, n_obs, i0, out, kLeavesOne);
+}
+
+#if BOXWOOD_AVX512_VBMI
 void leaves_one(const OTEView& v, const uint8_t* codes, size_t n_obs, size_t i, uint8_t* idx) {
   if (v.slot_feature == nullptr) {
     scalar::leaves_one(v, codes, n_obs, i, idx);

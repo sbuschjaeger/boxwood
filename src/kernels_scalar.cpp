@@ -167,8 +167,9 @@ void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
   });
 }
 
-void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* codes) {
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
   encode_numeric_tail(v, X, n_obs, 0, codes);
+  encode_categorical(v, X, cat_hashes, n_obs, ctr_lookup, codes);
 }
 
 void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {

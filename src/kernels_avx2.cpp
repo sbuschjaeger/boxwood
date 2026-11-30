@@ -144,8 +144,6 @@ __m256i search_step(__m256i h, __m256 x, const float* tree, int first) {
   return _mm256_sub_epi32(_mm256_add_epi32(_mm256_slli_epi32(h, 1), one), gt);
 }
 
-}  // namespace
-
 void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* codes) {
   const __m256i seq = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
   const int n = static_cast<int>(v.n_numeric);
@@ -186,8 +184,6 @@ void encode_numeric(const OTEView& v, const float* X, size_t n_obs, uint8_t* cod
   }
   scalar::encode_numeric_tail(v, X, n_obs, full, codes);
 }
-
-namespace {
 
 // The float accumulate works on blocks of kTreeBlock trees and 32 observations: the
 // leaf bytes of the block first (once for all outputs), then the values of
@@ -342,6 +338,11 @@ void accumulate_int8(const OTEView& v, const uint8_t* codes, size_t n_obs, doubl
 }
 
 }  // namespace
+
+void encode(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes) {
+  encode_numeric(v, X, n_obs, codes);
+  scalar::encode_categorical(v, X, cat_hashes, n_obs, scalar::ctr_lookup, codes);
+}
 
 void accumulate(const OTEView& v, const uint8_t* codes, size_t n_obs, double* margins) {
   if (v.leaf_type == LeafType::Int8) {

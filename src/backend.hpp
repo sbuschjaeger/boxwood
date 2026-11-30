@@ -8,18 +8,17 @@
 
 namespace boxwood {
 
-/// One prediction backend: the block kernels plus the run-time CPU check.
+/// One prediction backend: the run-time CPU check and the two passes over a block of
+/// observations, encode (input values -> codes) and the tree kernels (codes -> leaves).
 /// Each backend is one .cpp file compiled with its own flags; the codes of a
 /// block are feature-major (see OTEView).
 struct Backend {
   const char* name;
   bool (*available)();  // CPU check at run time
   size_t group_size;    // observations per vector group of the kernels (1 = scalar)
-  void (*encode_numeric)(const OTEView&, const float* X, size_t n_obs, uint8_t* codes);
+  void (*encode)(const OTEView&, const float* X, const int32_t* cat_hashes, size_t n_obs, uint8_t* codes);
   void (*accumulate)(const OTEView&, const uint8_t* codes, size_t n_obs, double* margins);
   void (*leaf_index)(const OTEView&, const uint8_t* codes, size_t n_obs, uint8_t* out);
-  scalar::CtrLookup ctr_lookup;
-  scalar::LeavesOne leaves_one;
 };
 
 /// The first available backend of the table (fastest first), cached after the

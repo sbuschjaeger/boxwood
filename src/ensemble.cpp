@@ -377,8 +377,8 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, siz
         out_pad.assign(n_obs * out_per_obs, T{});
         std::copy(out_b, out_b + b * out_per_obs, out_pad.begin());
       }
-      codes.resize(n_obs * v.n_features);
-      be.encode_numeric(v, Xb, n_obs, codes.data());
+      // The backends see no strings: each categorical value goes in as its hash
+      // (padding observations keep hash 0).
       hashes.assign(n_obs * n_categorical_, 0);
       for (size_t c = 0; c < n_categorical_; ++c) {
         for (size_t i = 0; i < b; ++i) {
@@ -386,7 +386,8 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, siz
                                                 : static_cast<int32_t>(cat_hash(X.categorical[c][i0 + i]));
         }
       }
-      scalar::encode_categorical(v, Xb, hashes.data(), n_obs, be.ctr_lookup, codes.data());
+      codes.resize(n_obs * v.n_features);
+      be.encode(v, Xb, hashes.data(), n_obs, codes.data());
       kernel(be, v, codes.data(), n_obs, n_obs != b ? out_pad.data() : out_b);
       if (n_obs != b) std::copy(out_pad.begin(), out_pad.begin() + b * out_per_obs, out_b);
     }
