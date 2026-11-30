@@ -524,3 +524,16 @@ def test_strategy_errors(trained):
         ote, _ = refit(ote, X, y, strategy="early_stop")  # no holdout
     with pytest.raises(ValueError):
         ote, _ = refit(ote, X, y, strategy="bogus")
+
+
+@pytest.mark.parametrize("optimizer", ["tree_newton", "adam"])
+def test_path_in_parallel_gives_the_same_result(trained, optimizer):
+    """n_jobs fits the lambdas on threads; the result and the report are those of n_jobs=1."""
+    X, y, Xh, yh = _path_data()
+    js = trained("m3c_path", X, y, loss_function="Logloss")
+    one = bw.ObliviousTreeEnsemble.from_catboost_json(js).fit(X, y, Xh, yh, optimizer=optimizer, max_iter=20)
+    par = bw.ObliviousTreeEnsemble.from_catboost_json(js).fit(X, y, Xh, yh, optimizer=optimizer, max_iter=20,
+                                                               n_jobs=4)
+    assert par.to_bytes() == one.to_bytes()
+    assert par.fit_report_["path"] == one.fit_report_["path"]
+    assert par.fit_report_["lambda"] == one.fit_report_["lambda"]

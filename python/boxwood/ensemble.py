@@ -4,6 +4,7 @@ import copy
 import math
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -376,7 +377,7 @@ class ObliviousTreeEnsemble:
             raise ValueError(f"the {strategy} strategy needs a holdout")
 
     def _refit(self, train, X_holdout, y_holdout, holdout_weight, strategy, lam, optimizer, max_iter, tol,
-               patience, sigma, verbose) -> dict:
+               patience, sigma, verbose, n_jobs) -> dict:
         """Run the fits of ``strategy`` and keep the best; returns the report.
 
         Every fit is one call of the core for one lambda, from the current ensemble and anchored at it, with a
@@ -384,15 +385,26 @@ class ObliviousTreeEnsemble:
         a row without a lower holdout loss; ``"early_stop"`` runs ``lam`` keeping the best step by holdout loss;
         ``"fixed"`` runs ``lam``. With a holdout a fit is better only with a strictly lower holdout loss than the
         best so far, and if no fit beats the holdout loss of the start, the ensemble stays as it is (no gain).
+        With ``n_jobs != 1`` the fits run on threads (the core releases the GIL): all lambdas are fit and then
+        compared in the same order, so the result is the one of ``n_jobs = 1``.
         """
         hold = self._data(X_holdout, y_holdout, holdout_weight)
         has_holdout = X_holdout is not None
         lambdas = PATH_LAMBDAS if strategy == "path" else (lam,)
         best = first = None
         best_hold, no_improve, steps = math.inf, 0, []
-        for lam_i in lambdas:
+
+        def fit_one(lam_i):
             model, opt = copy.copy(self._inner), self._optimizer(optimizer, None)
-            r = model.fit(*train, *hold, opt, lam_i, max_iter, tol, strategy == "early_stop", patience, sigma)
+            return model, opt, model.fit(*train, *hold, opt, lam_i, max_iter, tol, strategy == "early_stop",
+                                         patience, sigma)
+
+        if n_jobs == 1 or len(lambdas) == 1:
+            results = map(fit_one, lambdas)  # lazily: the path's stop rule skips the remaining lambdas
+        else:
+            with ThreadPoolExecutor(len(lambdas) if n_jobs == -1 else n_jobs) as pool:
+                results = list(pool.map(fit_one, lambdas))
+        for lam_i, (model, opt, r) in zip(lambdas, results):
             first = first or r
             hold_loss = r["holdout_loss"]
             steps.append({"lambda": lam_i, "objective": r["objective"], "holdout_loss": hold_loss,
@@ -425,7 +437,7 @@ class ObliviousTreeEnsemble:
     def fit(self, X, y, X_holdout=None, y_holdout=None, *, strategy: str = "path", lam: float | None = None,
             optimizer="tree_newton", learning_rate: float | None = None, sample_weight=None, holdout_weight=None,
             max_iter: int = 200, tol: float = 1e-3, patience: int = 10, sigma: float | None = None,
-            verbose: bool = False) -> "ObliviousTreeEnsemble":
+            verbose: bool = False, n_jobs: int = 1) -> "ObliviousTreeEnsemble":
         """Refit the leaf values and the bias, keeping the splits.
 
         Minimizes ``J(w, b) = mean weighted loss + (lam / 2) * ||w - a||^2`` where ``a`` is the leaf values
@@ -459,6 +471,8 @@ class ObliviousTreeEnsemble:
             patience: Steps without a lower holdout loss before ``"early_stop"`` stops.
             sigma: The scale of a regression target; ``None`` uses the weighted standard deviation of ``y``.
             verbose: Print one line per run (its lambda, objective, holdout loss and steps) to stderr.
+            n_jobs: Fit the lambdas of the path on this many threads (-1: one per lambda). The result does not
+                depend on it; each running fit holds its own leaf indices (``n * n_trees`` bytes) and targets.
 
         Returns:
             The ensemble, with ``fit_report_``: a dict with ``objective_start`` (J at the start), ``objective``
@@ -478,14 +492,14 @@ class ObliviousTreeEnsemble:
         lam = (1.0 if strategy == "fixed" else 1e-4) if lam is None else lam
         train = self._data(X, y, sample_weight)
         self.fit_report_ = self._refit(train, X_holdout, y_holdout, holdout_weight, strategy, lam, opt, max_iter,
-                                       tol, patience, sigma, verbose)
+                                       tol, patience, sigma, verbose, n_jobs)
         return self
 
     def prune(self, X, y, X_holdout=None, y_holdout=None, *, split_budget: int | None = None,
               max_bytes: int | None = None, strategy: str = "path", lam: float | None = None,
               optimizer="tree_newton", learning_rate: float | None = None, sample_weight=None,
               holdout_weight=None, max_iter: int = 200, tol: float = 1e-3, patience: int = 10,
-              sigma: float | None = None, verbose: bool = False) -> "ObliviousTreeEnsemble":
+              sigma: float | None = None, verbose: bool = False, n_jobs: int = 1) -> "ObliviousTreeEnsemble":
         """Cut the trees to a budget, then refit the leaves as :meth:`fit` does.
 
         Each tree is written in the level basis (a leaf value is the sum of one value per node on its path),
@@ -512,6 +526,7 @@ class ObliviousTreeEnsemble:
             patience: As in :meth:`fit`.
             sigma: As in :meth:`fit`.
             verbose: As in :meth:`fit`.
+            n_jobs: As in :meth:`fit`.
 
         Returns:
             The ensemble, with ``prune_report_``: the report of :meth:`fit` with ``trees_removed``, the number of
@@ -529,7 +544,7 @@ class ObliviousTreeEnsemble:
         train = self._data(X, y, sample_weight)
         removed = self._inner.prune(*train, lam, split_budget, max_bytes, max_iter, tol, sigma)
         report = self._refit(train, X_holdout, y_holdout, holdout_weight, strategy, lam, opt, max_iter, tol,
-                             patience, sigma, verbose)
+                             patience, sigma, verbose, n_jobs)
         report["trees_removed"] = removed
         self.prune_report_ = report
         return self
