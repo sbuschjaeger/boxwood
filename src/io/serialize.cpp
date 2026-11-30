@@ -148,6 +148,12 @@ uint64_t sum_of(const std::vector<T>& counts) {
 
 }  // namespace
 
+void ObliviousTreeEnsemble::shrink_stored() {
+  for_each_stored(*this, [](auto& member) {
+    if constexpr (requires { member.shrink_to_fit(); }) member.shrink_to_fit();
+  });
+}
+
 void ObliviousTreeEnsemble::check_arrays() const {
   const size_t F = numeric_column_.size();
   const size_t G = onehot_column_.size();

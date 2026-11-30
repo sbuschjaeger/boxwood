@@ -361,6 +361,10 @@ class ObliviousTreeEnsemble {
   /// by from_bytes before rebuild_derived. Throws Error on any mismatch.
   void check_arrays() const;
 
+  /// Free the spare capacity of the stored arrays (the import fills them with
+  /// push_back; from_bytes allocates them at their size).
+  void shrink_stored();
+
   /// The raw pointer view the kernels work on.
   OTEView view() const;
 

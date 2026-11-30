@@ -338,9 +338,9 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
     const Json& lv = tree.at("leaf_values");
     const size_t want = (size_t{1} << d) * e.K_;
     BW_CHECK(lv.size() == want, "wrong number of leaf values");
-    e.leaves_.reserve(e.leaves_.size() + want);
     for (size_t j = 0; j < want; ++j) e.leaves_.push_back(static_cast<float>(scale * lv[j].as_double()));
   }
+  e.shrink_stored();
   e.rebuild_derived();
   return e;
 }
