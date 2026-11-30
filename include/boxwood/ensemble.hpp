@@ -14,13 +14,13 @@
 
 namespace boxwood {
 
-struct OteView;     // defined in src/kernels/kernels.hpp
-struct KernelTables;  // defined in src/kernel_tables.hpp
+struct OteView;           // defined in src/kernels/kernels.hpp
+struct KernelTables;      // defined in src/kernel_tables.hpp
 struct WorkspaceBuffers;  // defined in src/ensemble.cpp
 class ThreadPool;         // defined in src/thread_pool.hpp
-struct Backend;     // defined in src/kernels/backend.hpp
-struct FitData;     // defined in src/fit/optimize.hpp
-struct AdamState;   // defined in src/fit/optimize.hpp
+struct Backend;           // defined in src/kernels/backend.hpp
+struct FitData;           // defined in src/fit/optimize.hpp
+struct AdamState;         // defined in src/fit/optimize.hpp
 
 enum class Task : uint8_t { regression = 0, binary = 1, multiclass = 2 };
 
@@ -47,7 +47,7 @@ struct Batch {
   std::span<const float> numeric;
   size_t n = 0;
   std::vector<std::span<const std::string_view>> categorical = {};
-  std::span<const double> y = {};      // n values; Multiclass: n x K probabilities, row-major
+  std::span<const double> y = {};       // n values; Multiclass: n x K probabilities, row-major
   std::span<const double> weight = {};  // n values; empty = all 1
   std::vector<std::span<const uint32_t>> categorical_codes = {};
 };
@@ -400,7 +400,7 @@ class ObliviousTreeEnsemble {
   /// to the bias. `u` and `bias` are in fit units, laid out as in PruneResult.
   /// Returns the number of removed trees.
   uint32_t cut_to_levels(const std::vector<double>& u, const std::vector<uint32_t>& levels,
-                        const std::vector<double>& bias, double sigma);
+                         const std::vector<double>& bias, double sigma);
 
   /// The bytes a tree of depth k adds to to_bytes() in the current leaf type:
   /// its depth, k splits, 2^k * K leaves and, for Int8, its step.
@@ -411,11 +411,12 @@ class ObliviousTreeEnsemble {
   /// scratch, out_block) per block, where out_block holds the block's observations
   /// of `out`; all scratch memory comes from `workspace`.
   template <class T, class Kernel>
-  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace, Kernel kernel) const;
+  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace,
+                      Kernel kernel) const;
 
   Task task_ = Task::regression;
   uint32_t n_outputs_ = 1;
-  uint32_t n_numeric_ = 0;     // columns of Batch.numeric
+  uint32_t n_numeric_ = 0;      // columns of Batch.numeric
   uint32_t n_categorical_ = 0;  // columns of Batch.categorical
 
   // CatBoost column (flat_feature_index) of every feature, for the Python layer.
@@ -435,18 +436,18 @@ class ObliviousTreeEnsemble {
 
   // CTR projections: the elements that build the combination hash, structure
   // of arrays, the elements of all projections concatenated.
-  std::vector<uint32_t> proj_size_;      // elements per projection
-  std::vector<uint8_t> elem_kind_;       // 0 = category hash, 1 = float border, 2 = category equals value
-  std::vector<uint32_t> elem_column_;    // categorical index (kinds 0, 2), numeric column (kind 1)
-  std::vector<float> elem_border_;       // kind 1
-  std::vector<uint8_t> elem_nan_high_;   // kind 1: the float feature's nan_value_treatment == "AsTrue"
-  std::vector<int32_t> elem_value_;      // kind 2
+  std::vector<uint32_t> proj_size_;     // elements per projection
+  std::vector<uint8_t> elem_kind_;      // 0 = category hash, 1 = float border, 2 = category equals value
+  std::vector<uint32_t> elem_column_;   // categorical index (kinds 0, 2), numeric column (kind 1)
+  std::vector<float> elem_border_;      // kind 1
+  std::vector<uint8_t> elem_nan_high_;  // kind 1: the float feature's nan_value_treatment == "AsTrue"
+  std::vector<int32_t> elem_value_;     // kind 2
 
   // CTR tables: the keys of each table, ascending; the statistics are folded
   // into the codes of the CTRs that use the table.
   std::vector<uint32_t> table_projection_;  // projection of each table
   std::vector<uint32_t> table_size_;        // keys per table
-  std::vector<uint64_t> table_keys_;       // all concatenated, ascending within a table
+  std::vector<uint64_t> table_keys_;        // all concatenated, ascending within a table
 
   // CTR split features. The import computes the code of every table entry once,
   // so prediction is: projection hash -> hash table lookup of the key -> code.
@@ -459,11 +460,11 @@ class ObliviousTreeEnsemble {
   std::vector<uint32_t> split_feature_;  // index of the split feature
   std::vector<uint8_t> split_kind_;      // 0 = GT "code > arg", 1 = EQ "code == arg"
   std::vector<uint8_t> split_arg_;
-  std::vector<float> leaves_;            // tree t: 2^depth[t] x K, leaf-major (j*K + k)
+  std::vector<float> leaves_;  // tree t: 2^depth[t] x K, leaf-major (j*K + k)
   LeafType leaf_type_ = LeafType::float32;
-  std::vector<int8_t> leaves_q_;       // Int8: the quantized leaves, same layout as leaves_
-  std::vector<float> leaf_scale_;      // Int8: the step of each tree (leaf value = q * step)
-  std::vector<double> bias_;             // K
+  std::vector<int8_t> leaves_q_;                                  // Int8: the quantized leaves, same layout as leaves_
+  std::vector<float> leaf_scale_;                                 // Int8: the step of each tree (leaf value = q * step)
+  std::vector<double> bias_;                                      // K
   double fit_lambda_ = std::numeric_limits<double>::quiet_NaN();  // lambda of the last fit
 
   // Fit state for `update`: the sigma, optimizer and learning rate of the last
@@ -481,7 +482,7 @@ class ObliviousTreeEnsemble {
 
   // Derived, not serialized: the chosen backend; null = best_backend().
   const Backend* backend_ = nullptr;
-  unsigned threads_ = 1;  // not serialized; see set_threads
+  unsigned threads_ = 1;              // not serialized; see set_threads
   std::shared_ptr<ThreadPool> pool_;  // threads_ - 1 workers; null for one thread
 };
 

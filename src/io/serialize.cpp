@@ -163,11 +163,9 @@ void ObliviousTreeEnsemble::check_arrays() const {
   const size_t N = F + G + R;  // all split features
 
   BW_CHECK(numeric_flat_index_.size() == n_numeric_, "numeric_flat_index does not match n_numeric");
-  BW_CHECK(categorical_flat_index_.size() == n_categorical_,
-           "categorical_flat_index does not match n_categorical");
+  BW_CHECK(categorical_flat_index_.size() == n_categorical_, "categorical_flat_index does not match n_categorical");
 
-  BW_CHECK(border_count_.size() == F && nan_high_.size() == F,
-           "numeric encoder arrays must have equal length");
+  BW_CHECK(border_count_.size() == F && nan_high_.size() == F, "numeric encoder arrays must have equal length");
   for (size_t f = 0; f < F; ++f) {
     BW_CHECK(border_count_[f] <= 255, "border_count exceeds 255");
     BW_CHECK(numeric_column_[f] < n_numeric_, "numeric_column out of range");
@@ -210,8 +208,7 @@ void ObliviousTreeEnsemble::check_arrays() const {
   const size_t T = depth_.size();
   for (size_t t = 0; t < T; ++t) BW_CHECK(depth_[t] <= 8, "tree depth exceeds 8");
   const uint64_t split_sum = sum_of(depth_);
-  BW_CHECK(split_sum == split_feature_.size() && split_kind_.size() == split_sum &&
-               split_arg_.size() == split_sum,
+  BW_CHECK(split_sum == split_feature_.size() && split_kind_.size() == split_sum && split_arg_.size() == split_sum,
            "split arrays do not match the tree depths");
   for (size_t s = 0; s < split_feature_.size(); ++s) {
     BW_CHECK(split_feature_[s] < N, "split_feature out of range");

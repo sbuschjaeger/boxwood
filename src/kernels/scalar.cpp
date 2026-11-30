@@ -138,7 +138,8 @@ void accumulate_tail(const OteView& view, const uint8_t* codes, size_t n_obs, si
   for_each_tree(view, codes, n_obs, i0, [&](uint32_t t, const uint8_t* idx) {
     for (size_t i = 0; i < n_obs - i0; ++i) {
       for (uint32_t k = 0; k < view.n_outputs; ++k) {
-        sum[i * view.n_outputs + k] += view.leaves_q_by_output[view.leaf_out_begin[t * view.n_outputs + k] + idx[i]] * view.tree_mult[t];
+        sum[i * view.n_outputs + k] +=
+            view.leaves_q_by_output[view.leaf_out_begin[t * view.n_outputs + k] + idx[i]] * view.tree_mult[t];
       }
     }
     if ((t + 1) % int8_tree_block == 0 || t + 1 == view.n_trees) {
@@ -163,8 +164,8 @@ void leaf_index_tail(const OteView& view, const uint8_t* codes, size_t n_obs, si
   });
 }
 
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes) {
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes) {
   encode_numeric_tail(view, rows, n_obs, 0, codes);
   encode_categorical(view, rows, cat_hashes, n_obs, ctr_lookup, scratch, codes);
 }

@@ -31,8 +31,7 @@ using Input = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cp
 /// Puts `v` into a 2-D numpy array that owns the buffer: a capsule deletes the
 /// heap copy of the vector once the array and all its views are gone.
 template <class T>
-nb::ndarray<T, nb::numpy, nb::ndim<2>, nb::device::cpu> owned(std::vector<T>&& v, size_t n,
-                                                              size_t cols) {
+nb::ndarray<T, nb::numpy, nb::ndim<2>, nb::device::cpu> owned(std::vector<T>&& v, size_t n, size_t cols) {
   auto* buf = new std::vector<T>(std::move(v));
   if (buf->empty()) buf->resize(1);  // keep the DLPack data pointer non-null
   nb::capsule owner(buf, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
@@ -43,9 +42,7 @@ const char* task_name(Task t) {
   return t == Task::regression ? "regression" : t == Task::binary ? "binary" : "multiclass";
 }
 
-const char* source_name(uint8_t source) {
-  return source == 0 ? "numeric" : source == 1 ? "onehot" : "ctr";
-}
+const char* source_name(uint8_t source) { return source == 0 ? "numeric" : source == 1 ? "onehot" : "ctr"; }
 
 const char* leaf_type_name(LeafType t) { return t == LeafType::int8 ? "int8" : "float32"; }
 
@@ -137,11 +134,11 @@ Strategy strategy_kind(std::string_view name) {
 }
 
 /// The options of a fit; the strategy decides whether a run stops on the holdout.
-FitOptions make_options(double lam, std::string_view optimizer, double learning_rate, int max_iter,
-                       double tol, int patience, std::string_view strategy,
-                       std::optional<uint32_t> split_budget, std::optional<uint64_t> max_bytes, bool verbose) {
+FitOptions make_options(double lam, std::string_view optimizer, double learning_rate, int max_iter, double tol,
+                        int patience, std::string_view strategy, std::optional<uint32_t> split_budget,
+                        std::optional<uint64_t> max_bytes, bool verbose) {
   FitOptions opt{lam, optimizer_kind(optimizer), learning_rate, StopRule{max_iter, tol, false, patience},
-                strategy_kind(strategy)};
+                 strategy_kind(strategy)};
   opt.split_budget = split_budget;
   opt.max_bytes = max_bytes;
   opt.verbose = verbose;
@@ -177,21 +174,19 @@ NB_MODULE(_boxwood, m) {
         "Names of the prediction backends available on this CPU, fastest first.");
 
   nb::class_<ObliviousTreeEnsemble>(m, "Ensemble")
-      .def_static("from_catboost_json", &ObliviousTreeEnsemble::from_catboost_json,
-                  nb::arg("json"))
+      .def_static("from_catboost_json", &ObliviousTreeEnsemble::from_catboost_json, nb::arg("json"))
       .def_static(
           "from_bytes",
           [](nb::bytes data) {
-            return ObliviousTreeEnsemble::from_bytes(std::span<const std::byte>(
-                static_cast<const std::byte*>(data.data()), data.size()));
+            return ObliviousTreeEnsemble::from_bytes(
+                std::span<const std::byte>(static_cast<const std::byte*>(data.data()), data.size()));
           },
           nb::arg("data"))
-      .def(
-          "to_bytes",
-          [](const ObliviousTreeEnsemble& self) {
-            const std::vector<std::byte> v = self.to_bytes();
-            return nb::bytes(v.data(), v.size());
-          })
+      .def("to_bytes",
+           [](const ObliviousTreeEnsemble& self) {
+             const std::vector<std::byte> v = self.to_bytes();
+             return nb::bytes(v.data(), v.size());
+           })
       .def(
           "predict_margin",
           [](const ObliviousTreeEnsemble& self, Input x, CatColumns categorical) {
@@ -212,18 +207,16 @@ NB_MODULE(_boxwood, m) {
           nb::arg("X"), nb::arg("categorical"))
       .def(
           "fit",
-          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight,
-             Input x_hold, CatColumns categorical_hold, Vec y_hold, Vec weight_hold, double lam,
-             std::string_view optimizer, double learning_rate, int max_iter, double tol, int patience,
-             std::string_view strategy,
+          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, Input x_hold,
+             CatColumns categorical_hold, Vec y_hold, Vec weight_hold, double lam, std::string_view optimizer,
+             double learning_rate, int max_iter, double tol, int patience, std::string_view strategy,
              std::optional<uint32_t> split_budget, std::optional<uint64_t> max_bytes, bool verbose) {
             const CatSpans cat = make_cat_spans(categorical);
             const CatSpans hcat = make_cat_spans(categorical_hold);
             const Batch train = make_batch(x, cat, y, weight);
             const Batch hold = make_batch(x_hold, hcat, y_hold, weight_hold);
-            const FitOptions opt =
-                make_options(lam, optimizer, learning_rate, max_iter, tol, patience, strategy, split_budget,
-                             max_bytes, verbose);
+            const FitOptions opt = make_options(lam, optimizer, learning_rate, max_iter, tol, patience, strategy,
+                                                split_budget, max_bytes, verbose);
             FitReport r;
             {
               nb::gil_scoped_release release;
@@ -232,14 +225,12 @@ NB_MODULE(_boxwood, m) {
             return report_dict(r);
           },
           nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("X_hold"),
-          nb::arg("categorical_hold"), nb::arg("y_hold"), nb::arg("weight_hold"), nb::arg("lam"),
-          nb::arg("optimizer"), nb::arg("learning_rate"), nb::arg("max_iter"), nb::arg("tol"),
-          nb::arg("patience"), nb::arg("strategy"), nb::arg("split_budget"), nb::arg("max_bytes"),
-          nb::arg("verbose"))
+          nb::arg("categorical_hold"), nb::arg("y_hold"), nb::arg("weight_hold"), nb::arg("lam"), nb::arg("optimizer"),
+          nb::arg("learning_rate"), nb::arg("max_iter"), nb::arg("tol"), nb::arg("patience"), nb::arg("strategy"),
+          nb::arg("split_budget"), nb::arg("max_bytes"), nb::arg("verbose"))
       .def(
           "update",
-          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight,
-             int steps) {
+          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, int steps) {
             const CatSpans cat = make_cat_spans(categorical);
             const Batch window = make_batch(x, cat, y, weight);
             UpdateReport r;
@@ -268,33 +259,31 @@ NB_MODULE(_boxwood, m) {
             }
           },
           nb::arg("name"))
-      .def(
-          "info",
-          [](const ObliviousTreeEnsemble& self) {
-            const Info i = self.info();
-            nb::dict d;
-            d["task"] = nb::str(task_name(i.task));
-            d["n_outputs"] = i.n_outputs;
-            d["n_numeric"] = i.n_numeric;
-            d["n_categorical"] = i.n_categorical;
-            d["n_trees"] = i.n_trees;
-            d["n_splits"] = i.n_splits;
-            d["tree_bytes"] = i.tree_bytes;
-            d["leaf_type"] = nb::str(leaf_type_name(i.leaf_type));
-            d["numeric_flat_index"] = nb::cast(i.numeric_flat_index);
-            d["categorical_flat_index"] = nb::cast(i.categorical_flat_index);
-            d["fit_lambda"] = i.fit_lambda;
-            d["fit_sigma"] = i.fit_sigma;
-            d["fit_optimizer"] = i.fit_optimizer;
-            return d;
-          })
+      .def("info",
+           [](const ObliviousTreeEnsemble& self) {
+             const Info i = self.info();
+             nb::dict d;
+             d["task"] = nb::str(task_name(i.task));
+             d["n_outputs"] = i.n_outputs;
+             d["n_numeric"] = i.n_numeric;
+             d["n_categorical"] = i.n_categorical;
+             d["n_trees"] = i.n_trees;
+             d["n_splits"] = i.n_splits;
+             d["tree_bytes"] = i.tree_bytes;
+             d["leaf_type"] = nb::str(leaf_type_name(i.leaf_type));
+             d["numeric_flat_index"] = nb::cast(i.numeric_flat_index);
+             d["categorical_flat_index"] = nb::cast(i.categorical_flat_index);
+             d["fit_lambda"] = i.fit_lambda;
+             d["fit_sigma"] = i.fit_sigma;
+             d["fit_optimizer"] = i.fit_optimizer;
+             return d;
+           })
       .def(
           "splits",
           [](const ObliviousTreeEnsemble& self, uint32_t tree) {
             nb::list out;
             for (const ObliviousTreeEnsemble::Split& s : self.splits(tree)) {
-              out.append(
-                  nb::make_tuple(source_name(s.source), s.index, s.kind == 1 ? "eq" : "gt", s.arg));
+              out.append(nb::make_tuple(source_name(s.source), s.index, s.kind == 1 ? "eq" : "gt", s.arg));
             }
             return out;
           },

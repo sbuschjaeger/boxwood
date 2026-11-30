@@ -21,8 +21,8 @@ namespace {
 /// (num, den) of CatBoost's CTR calc for the statistics of one table entry.
 /// Counts are integers, so their sums in double are exact; like CatBoost, they
 /// become float32 only in the formula.
-std::pair<double, double> counts_to_calc(const std::string& kind, const std::vector<double>& stats,
-                                       uint32_t tbi, double counter_den) {
+std::pair<double, double> counts_to_calc(const std::string& kind, const std::vector<double>& stats, uint32_t tbi,
+                                         double counter_den) {
   if (kind == "BinarizedTargetMeanValue" || kind == "FloatTargetMeanValue") {
     return {stats[0], stats[1]};  // (sum of targets, count)
   }
@@ -60,8 +60,7 @@ std::vector<CtrEntry> parse_ctr_table(const Json& table) {
     for (size_t j = i + 1; j < i + stride; ++j) entry.stats.push_back(raw[j].as_double());
     entries.push_back(std::move(entry));
   }
-  std::sort(entries.begin(), entries.end(),
-            [](const CtrEntry& a, const CtrEntry& b) { return a.key < b.key; });
+  std::sort(entries.begin(), entries.end(), [](const CtrEntry& a, const CtrEntry& b) { return a.key < b.key; });
   return entries;
 }
 
@@ -91,7 +90,7 @@ std::string projection_key(const std::vector<ProjElem>& elems) {
 /// element order, then the other elements in element order (as CatBoost hashes
 /// them).
 std::vector<ProjElem> projection_elems(const Json& ctr, uint32_t n_numeric, uint32_t n_categorical,
-                                      const std::vector<uint8_t>& nan_of) {
+                                       const std::vector<uint8_t>& nan_of) {
   const Json& elements = ctr.at("elements");
   std::vector<ProjElem> elems;
   for (int pass = 0; pass < 2; ++pass) {
@@ -179,8 +178,7 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
   std::vector<int32_t> onehot_of(C, -1);
   for (size_t c = 0; c < C; ++c) {
     const Json& cf = (*cats)[c];
-    ensemble.categorical_flat_index_.push_back(
-        static_cast<uint32_t>(cf.at("flat_feature_index").as_double()));
+    ensemble.categorical_flat_index_.push_back(static_cast<uint32_t>(cf.at("flat_feature_index").as_double()));
     const Json* values = cf.find("values");
     if (values == nullptr || values->is_null() || values->size() == 0) continue;
     BW_CHECK(values->size() <= 255, "one-hot feature has more than 255 values");
@@ -197,8 +195,8 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
   const Json* ctrs = fi.find("ctrs");
   if (ctrs != nullptr && ctrs->size() > 0) {
     const Json& ctr_data = root.at("ctr_data");
-    std::map<std::string, uint32_t> proj_of;   // equal elements share one projection
-    std::map<std::string, uint32_t> table_of;  // equal identifiers share one table
+    std::map<std::string, uint32_t> proj_of;    // equal elements share one projection
+    std::map<std::string, uint32_t> table_of;   // equal identifiers share one table
     std::vector<std::vector<CtrEntry>> tables;  // sorted entries, for the codes of later CTRs
     std::vector<double> counter_den_of;         // counter_denominator of each table
     for (const Json& ctr : ctrs->array) {
@@ -252,10 +250,8 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
       // borders below it.
       const auto code_of = [&](double num, double den) -> uint8_t {
         const float value =
-            ((static_cast<float>(num) + prior_num) / (static_cast<float>(den) + prior_den) + shift) *
-            scale_f;
-        return static_cast<uint8_t>(std::lower_bound(borders.begin(), borders.end(), value) -
-                                   borders.begin());
+            ((static_cast<float>(num) + prior_num) / (static_cast<float>(den) + prior_den) + shift) * scale_f;
+        return static_cast<uint8_t>(std::lower_bound(borders.begin(), borders.end(), value) - borders.begin());
       };
       for (const CtrEntry& entry : tables[q]) {
         const auto [num, den] = counts_to_calc(kind, entry.stats, tbi, counter_den_of[q]);
@@ -264,8 +260,7 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
       // A key without a bucket gets calc(0, 0); counters divide by the table's
       // denominator also then (CatBoost's predictor, not the format="cpp" export).
       const bool counter = kind == "Counter" || kind == "FeatureFreq";
-      ensemble.ctr_default_code_.push_back(
-          code_of(0.0, counter ? counter_den_of[q] : 0.0));
+      ensemble.ctr_default_code_.push_back(code_of(0.0, counter ? counter_den_of[q] : 0.0));
       ensemble.ctr_table_.push_back(q);
       ctr_borders.push_back(std::move(borders));
     }

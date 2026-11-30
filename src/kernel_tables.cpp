@@ -21,7 +21,8 @@ void KernelTables::build_split_conditions(const ObliviousTreeEnsemble& ensemble)
     auto operator<=>(const Cond&) const = default;
   };
   std::vector<Cond> conds(ensemble.split_feature_.size());
-  for (size_t s = 0; s < conds.size(); ++s) conds[s] = {ensemble.split_feature_[s], ensemble.split_kind_[s], ensemble.split_arg_[s]};
+  for (size_t s = 0; s < conds.size(); ++s)
+    conds[s] = {ensemble.split_feature_[s], ensemble.split_kind_[s], ensemble.split_arg_[s]};
   std::sort(conds.begin(), conds.end());
   conds.erase(std::unique(conds.begin(), conds.end()), conds.end());
   cond_feature.resize(conds.size());
@@ -40,7 +41,8 @@ void KernelTables::build_split_conditions(const ObliviousTreeEnsemble& ensemble)
 
   // The slots of the single-observation kernels: the padding (other levels, other trees) is
   // feature 0 > 255, which is never true.
-  const size_t n_features = ensemble.numeric_column_.size() + ensemble.onehot_column_.size() + ensemble.ctr_table_.size();
+  const size_t n_features =
+      ensemble.numeric_column_.size() + ensemble.onehot_column_.size() + ensemble.ctr_table_.size();
   const size_t padded = (ensemble.depth_.size() + 7) / 8 * 8;
   if (n_features > 256) return;
   slot_feature.assign(padded * 8, 0);
@@ -89,7 +91,8 @@ void KernelTables::build_ctr_hash_tables(const ObliviousTreeEnsemble& ensemble) 
   // The hashing order of the tables (see OteView::table_order): sorted by
   // the elements of their projections, then the shared prefix lengths.
   const auto elem = [&](uint32_t i) {
-    return std::tuple(ensemble.elem_kind_[i], ensemble.elem_column_[i], ensemble.elem_border_[i], ensemble.elem_nan_high_[i], ensemble.elem_value_[i]);
+    return std::tuple(ensemble.elem_kind_[i], ensemble.elem_column_[i], ensemble.elem_border_[i],
+                      ensemble.elem_nan_high_[i], ensemble.elem_value_[i]);
   };
   const auto elems_of = [&](uint32_t q) {
     const uint32_t p = ensemble.table_projection_[q];
@@ -128,7 +131,8 @@ void KernelTables::build_ctr_hash_tables(const ObliviousTreeEnsemble& ensemble) 
     return table_slot_begin[q + 1] - table_slot_begin[q];
   });
   ctr_slot_codes.resize(ctr_slot_code_begin.back());
-  std::vector<uint32_t> code_begin = prefix_sums(R, [&](size_t r) { return ensemble.table_size_[ensemble.ctr_table_[r]]; });
+  std::vector<uint32_t> code_begin =
+      prefix_sums(R, [&](size_t r) { return ensemble.table_size_[ensemble.ctr_table_[r]]; });
   for (uint32_t r = 0; r < R; ++r) {
     const uint32_t q = ensemble.ctr_table_[r];
     for (uint32_t s = table_slot_begin[q]; s < table_slot_begin[q + 1]; ++s) {
@@ -171,7 +175,8 @@ KernelTables::KernelTables(const ObliviousTreeEnsemble& ensemble) {
   // The leaf tables of the SIMD backends: for each tree and output, that
   // output's leaf values (or int8 codes) contiguous, padded with zeros to at
   // least 16 entries so a register lookup reads a full vector.
-  leaf_out_begin = prefix_sums(T * K, [&](size_t i) { return std::max<size_t>(size_t{1} << ensemble.depth_[i / K], 16); });
+  leaf_out_begin =
+      prefix_sums(T * K, [&](size_t i) { return std::max<size_t>(size_t{1} << ensemble.depth_[i / K], 16); });
   const bool int8 = ensemble.leaf_type_ == LeafType::int8;
   leaves_by_output.assign(int8 ? 0 : leaf_out_begin.back(), 0.0f);
   leaves_q_by_output.assign(int8 ? leaf_out_begin.back() : 0, 0);

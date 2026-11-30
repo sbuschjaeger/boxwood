@@ -134,19 +134,34 @@ class Parser {
       BW_CHECK(i_ < s_.size(), msg("unterminated escape"));
       const char e = s_[i_++];
       switch (e) {
-        case '"': out += '"'; break;
-        case '\\': out += '\\'; break;
-        case '/': out += '/'; break;
-        case 'b': out += '\b'; break;
-        case 'f': out += '\f'; break;
-        case 'n': out += '\n'; break;
-        case 'r': out += '\r'; break;
-        case 't': out += '\t'; break;
+        case '"':
+          out += '"';
+          break;
+        case '\\':
+          out += '\\';
+          break;
+        case '/':
+          out += '/';
+          break;
+        case 'b':
+          out += '\b';
+          break;
+        case 'f':
+          out += '\f';
+          break;
+        case 'n':
+          out += '\n';
+          break;
+        case 'r':
+          out += '\r';
+          break;
+        case 't':
+          out += '\t';
+          break;
         case 'u': {
           uint32_t cp = hex4();
           if (cp >= 0xD800 && cp <= 0xDBFF) {  // high surrogate: a low one must follow
-            BW_CHECK(i_ + 1 < s_.size() && s_[i_] == '\\' && s_[i_ + 1] == 'u',
-                     msg("missing low surrogate"));
+            BW_CHECK(i_ + 1 < s_.size() && s_[i_] == '\\' && s_[i_ + 1] == 'u', msg("missing low surrogate"));
             i_ += 2;
             const uint32_t lo = hex4();
             BW_CHECK(lo >= 0xDC00 && lo <= 0xDFFF, msg("invalid low surrogate"));
@@ -155,7 +170,8 @@ class Parser {
           utf8(out, cp);
           break;
         }
-        default: fail("invalid escape");
+        default:
+          fail("invalid escape");
       }
     }
   }
@@ -166,9 +182,12 @@ class Parser {
     for (int k = 0; k < 4; ++k) {
       const char c = s_[i_++];
       v <<= 4;
-      if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
-      else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
-      else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+      if (c >= '0' && c <= '9')
+        v |= static_cast<uint32_t>(c - '0');
+      else if (c >= 'a' && c <= 'f')
+        v |= static_cast<uint32_t>(c - 'a' + 10);
+      else if (c >= 'A' && c <= 'F')
+        v |= static_cast<uint32_t>(c - 'A' + 10);
       else {
         --i_;
         fail("invalid hex digit in \\u escape");
@@ -213,10 +232,14 @@ class Parser {
 
 size_t Json::size() const {
   switch (type) {
-    case Type::array: return array.size();
-    case Type::object: return object_keys.size();
-    case Type::string: return string.size();
-    default: return 0;
+    case Type::array:
+      return array.size();
+    case Type::object:
+      return object_keys.size();
+    case Type::string:
+      return string.size();
+    default:
+      return 0;
   }
 }
 

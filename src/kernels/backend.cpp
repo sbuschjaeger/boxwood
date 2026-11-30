@@ -34,9 +34,7 @@ bool avx2_available() { return cpu_has(1u << 5, 0, 0x6); }
 // EBX: 16 = AVX512F, 30 = AVX512BW, 31 = AVX512VL.
 bool avx512_available() { return cpu_has((1u << 16) | (1u << 30) | (1u << 31), 0, 0xE6); }
 // ECX: 1 = AVX512_VBMI, 11 = AVX512_VNNI.
-bool avx512_vbmi_available() {
-  return cpu_has((1u << 16) | (1u << 30) | (1u << 31), (1u << 1) | (1u << 11), 0xE6);
-}
+bool avx512_vbmi_available() { return cpu_has((1u << 16) | (1u << 30) | (1u << 31), (1u << 1) | (1u << 11), 0xE6); }
 #elif defined(BOXWOOD_SIMD_x86)
 // __builtin_cpu_supports also checks that the OS saves the register state.
 bool avx2_available() { return __builtin_cpu_supports("avx2") != 0; }
@@ -45,8 +43,7 @@ bool avx512_available() {
          __builtin_cpu_supports("avx512vl") != 0;
 }
 bool avx512_vbmi_available() {
-  return avx512_available() && __builtin_cpu_supports("avx512vbmi") != 0 &&
-         __builtin_cpu_supports("avx512vnni") != 0;
+  return avx512_available() && __builtin_cpu_supports("avx512vbmi") != 0 && __builtin_cpu_supports("avx512vnni") != 0;
 }
 #elif defined(BOXWOOD_SIMD_neon)
 bool neon_available() { return true; }  // part of every AArch64 CPU
@@ -55,8 +52,7 @@ bool neon_available() { return true; }  // part of every AArch64 CPU
 // Fastest first; the last entry is always available.
 const Backend backends[] = {
 #if defined(BOXWOOD_SIMD_x86)
-    {"avx512_vbmi", avx512_vbmi_available, 64, avx512_vbmi::encode, avx512_vbmi::accumulate,
-     avx512_vbmi::leaf_index},
+    {"avx512_vbmi", avx512_vbmi_available, 64, avx512_vbmi::encode, avx512_vbmi::accumulate, avx512_vbmi::leaf_index},
     {"avx512", avx512_available, 64, avx512::encode, avx512::accumulate, avx512::leaf_index},
     {"avx2", avx2_available, 32, avx2::encode, avx2::accumulate, avx2::leaf_index},
 #elif defined(BOXWOOD_SIMD_neon)

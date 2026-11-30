@@ -24,7 +24,7 @@ static int g_failures = 0;
 
 size_t allocation_count();  // count_allocations.cpp
 
-#define CHECK(cond)                                                        \
+#define CHECK(cond)                                                      \
   do {                                                                   \
     if (!(cond)) {                                                       \
       ++g_failures;                                                      \
@@ -32,19 +32,18 @@ size_t allocation_count();  // count_allocations.cpp
     }                                                                    \
   } while (0)
 
-#define CHECK_THROWS(expr)                                                                \
-  do {                                                                                  \
-    bool bw_threw = false;                                                                \
-    try {                                                                               \
-      (void)(expr);                                                                       \
-    } catch (const boxwood::Error&) {                                                     \
-      bw_threw = true;                                                                    \
-    }                                                                                   \
-    if (!bw_threw) {                                                                    \
-      ++g_failures;                                                                       \
-      std::printf("FAIL %s:%d: expected boxwood::Error from %s\n", __FILE__, __LINE__,   \
-                  #expr);                                                                 \
-    }                                                                                   \
+#define CHECK_THROWS(expr)                                                                     \
+  do {                                                                                         \
+    bool bw_threw = false;                                                                     \
+    try {                                                                                      \
+      (void)(expr);                                                                            \
+    } catch (const boxwood::Error&) {                                                          \
+      bw_threw = true;                                                                         \
+    }                                                                                          \
+    if (!bw_threw) {                                                                           \
+      ++g_failures;                                                                            \
+      std::printf("FAIL %s:%d: expected boxwood::Error from %s\n", __FILE__, __LINE__, #expr); \
+    }                                                                                          \
   } while (0)
 
 static bool near(double a, double b, double tol = 1e-12) {
@@ -73,7 +72,7 @@ static void test_json() {
   CHECK(j.at("e").as_double() == 0.0);
   CHECK(j.at("f").as_double() == 123456789.0);
   CHECK(j.at("g").as_string() == "A\"B\\C/D\bE\fF\nG\rH\tIü");  // ü as UTF-8
-  CHECK(j.at("h").as_string() == "\xF0\x9F\x98\x80");            // surrogate pair
+  CHECK(j.at("h").as_string() == "\xF0\x9F\x98\x80");           // surrogate pair
   CHECK(j.find("zzz") == nullptr);
   CHECK_THROWS(boxwood::parse_json(R"({"a":})"));
   CHECK_THROWS(boxwood::parse_json("[1,"));
@@ -137,23 +136,24 @@ static std::string make_tree(const std::vector<std::string>& splits, const std::
   return "{\"splits\":[" + join(splits) + "],\"leaf_values\":[" + leaves + "]}";
 }
 
-static std::string make_model(const std::string& loss, const std::string& scale,
-                             const std::vector<std::string>& bias,
-                             const std::vector<std::string>& feats,
-                             const std::vector<std::string>& trees) {
-  return "{\"model_info\":{\"params\":{\"loss_function\":{\"type\":\"" + loss + "\"}}},"
+static std::string make_model(const std::string& loss, const std::string& scale, const std::vector<std::string>& bias,
+                              const std::vector<std::string>& feats, const std::vector<std::string>& trees) {
+  return "{\"model_info\":{\"params\":{\"loss_function\":{\"type\":\"" + loss +
+         "\"}}},"
          "\"scale_and_bias\":[" +
-         scale + ",[" + join(bias) + "]],"
+         scale + ",[" + join(bias) +
+         "]],"
          "\"features_info\":{\"float_features\":[" +
-         join(feats) + "]},"
-         "\"oblivious_trees\":[" + join(trees) + "]}";
+         join(feats) +
+         "]},"
+         "\"oblivious_trees\":[" +
+         join(trees) + "]}";
 }
 
 // 2 float features (borders {-1, 0, 0.5} AsFalse and {2} AsTrue), 3 trees with
 // depths 0, 1, 2, K = 1, scale 2, bias 0.5.
 static std::string small_model() {
-  const std::string f0 =
-      "{\"flat_feature_index\":0,\"borders\":[-1,0,0.5],\"nan_value_treatment\":\"AsFalse\"}";
+  const std::string f0 = "{\"flat_feature_index\":0,\"borders\":[-1,0,0.5],\"nan_value_treatment\":\"AsFalse\"}";
   const std::string f1 = "{\"flat_feature_index\":1,\"borders\":[2],\"nan_value_treatment\":\"AsTrue\"}";
   const std::vector<std::string> trees = {
       "{\"splits\":null,\"leaf_values\":[0.25]}",
@@ -183,7 +183,7 @@ struct Expected {
 static Expected expected(float x0, float x1) {
   const int c0 = code_of(x0, {-1.f, 0.f, 0.5f}, false);
   const int c1 = code_of(x1, {2.f}, true);
-  const int i1 = c0 > 1 ? 1 : 0;                        // tree 1 splits on border 0 (index 1)
+  const int i1 = c0 > 1 ? 1 : 0;                       // tree 1 splits on border 0 (index 1)
   const int i2 = (c1 > 0 ? 1 : 0) | (c0 > 2 ? 2 : 0);  // tree 2 splits on 2 (index 0) and 0.5 (index 2)
   const double l2[4] = {10, 20, 30, 40};
   const double leaf_sum = 0.25 + (i1 == 1 ? 2.0 : 1.0) + l2[i2];
@@ -192,8 +192,8 @@ static Expected expected(float x0, float x1) {
 
 // ------------------------------------------------------- encoder oracle test
 
-static void check_targets(const boxwood::ObliviousTreeEnsemble& e, const std::vector<float>& xs,
-                      float fixed, bool vary_first) {
+static void check_targets(const boxwood::ObliviousTreeEnsemble& e, const std::vector<float>& xs, float fixed,
+                          bool vary_first) {
   const size_t n = xs.size();
   std::vector<float> X(2 * n);
   for (size_t r = 0; r < n; ++r) {
@@ -222,13 +222,20 @@ static void test_encoder_oracle() {
   CHECK(e.info().n_trees == 3);
   CHECK(e.info().n_splits == 3);
 
-  const std::vector<float> xs = {
-      -std::numeric_limits<float>::infinity(), -2.f, -1.f, -0.99f, 0.f,
-      0.25f, 0.5f, 0.51f, 3.f, std::numeric_limits<float>::infinity(),
+  const std::vector<float> xs = {-std::numeric_limits<float>::infinity(),
+                                 -2.f,
+                                 -1.f,
+                                 -0.99f,
+                                 0.f,
+                                 0.25f,
+                                 0.5f,
+                                 0.51f,
+                                 3.f,
+                                 std::numeric_limits<float>::infinity(),
+                                 std::numeric_limits<float>::quiet_NaN()};
+  const std::vector<float> ys = {
+      -std::numeric_limits<float>::infinity(), 1.f, 2.f, 2.0001f, 3.f, std::numeric_limits<float>::infinity(),
       std::numeric_limits<float>::quiet_NaN()};
-  const std::vector<float> ys = {-std::numeric_limits<float>::infinity(), 1.f, 2.f,
-                                2.0001f, 3.f, std::numeric_limits<float>::infinity(),
-                                std::numeric_limits<float>::quiet_NaN()};
   check_targets(e, xs, 0.f, true);   // vary feature 0
   check_targets(e, ys, 0.f, false);  // vary feature 1
 }
@@ -238,12 +245,10 @@ static void test_encoder_oracle() {
 static void test_many_trees() {
   std::vector<std::string> trees;
   for (int t = 0; t < 150; ++t) {
-    trees.push_back(make_tree({make_split(0, "0")},
-                            std::to_string(t + 1) + "," + std::to_string(2 * (t + 1))));
+    trees.push_back(make_tree({make_split(0, "0")}, std::to_string(t + 1) + "," + std::to_string(2 * (t + 1))));
   }
   const std::string f = "{\"flat_feature_index\":0,\"borders\":[0],\"nan_value_treatment\":\"AsFalse\"}";
-  const auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(
-      make_model("RMSE", "1", {"0"}, {f}, trees));
+  const auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(make_model("RMSE", "1", {"0"}, {f}, trees));
   CHECK(e.info().n_trees == 150);
   CHECK(e.info().n_splits == 150);
   std::vector<float> X = {1.f, -1.f};
@@ -257,8 +262,7 @@ static void test_many_trees() {
 // ----------------------------------------------------- serialization tests
 
 // Element size of each serialized array, in layout order (after the header).
-static const size_t elem_size[27] = {4, 4, 4, 4, 1, 4, 4, 1, 4, 4, 1, 4, 4, 1,
-                                    4, 4, 4, 8, 4, 1, 1, 1, 4, 1, 1, 4, 8};
+static const size_t elem_size[27] = {4, 4, 4, 4, 1, 4, 4, 1, 4, 4, 1, 4, 4, 1, 4, 4, 4, 8, 4, 1, 1, 1, 4, 1, 1, 4, 8};
 
 // Offset of the data of array `idx` in a serialized model (header: magic 4,
 // version 4, task 1, leaf type 1, K 4, n_numeric 4, n_categorical 4 = 22
@@ -376,13 +380,14 @@ static std::string cat_model_json() {
                     {"combination_element":"float_feature","float_feature_index":1,"border":3.0}]}]},
     "ctr_data":{
       "t0":{"hash_stride":3,"counter_denominator":10,"hash_map":[")" +
-      std::to_string(k0a) + R"(",1,3,")" + std::to_string(k0b) + R"(",2,1,")" +
-      std::to_string(k0c) + R"(",1,1,"18446744073709551615",1,3]},
+         std::to_string(k0a) + R"(",1,3,")" + std::to_string(k0b) + R"(",2,1,")" + std::to_string(k0c) +
+         R"(",1,1,"18446744073709551615",1,3]},
       "t1":{"hash_stride":3,"counter_denominator":10,"hash_map":[")" +
-      std::to_string(ka1) + R"(",8,16,")" + std::to_string(kb0) + R"(",4,5]}},
+         std::to_string(ka1) + R"(",8,16,")" + std::to_string(kb0) + R"(",4,5]}},
     "oblivious_trees":[
-      {"splits":[{"cat_feature_index":0,"value":)" + std::to_string(hb) +
-                 R"(,"split_type":"OneHotFeature"},
+      {"splits":[{"cat_feature_index":0,"value":)" +
+         std::to_string(hb) +
+         R"(,"split_type":"OneHotFeature"},
                  {"split_index":6,"border":0.5,"split_type":"OnlineCtr"}],
        "leaf_values":[10,20,30,40]},
       {"splits":[{"split_index":7,"border":0.25,"split_type":"OnlineCtr"},
@@ -404,14 +409,14 @@ struct CatObs {
 static const float nan_value = std::numeric_limits<float>::quiet_NaN();
 
 static const CatObs cat_obs[] = {
-    {2.0f, 5.0f, "a", 2, 3, 860.5},   // ctr0=1, ctr1=1 (key a1)
-    {0.0f, 0.0f, "a", 2, 0, 260.5},   // ctr1 key (a,0) not in table -> default
-    {0.6f, 5.0f, "a", 2, 1, 460.5},   // ctr1=1, x0 <= 1
-    {2.0f, 0.0f, "b", 1, 3, 840.5},   // one-hot eq, ctr1=1 (key b0)
-    {2.0f, 5.0f, "b", 1, 2, 640.5},   // ctr1 key (b,1) not in table
-    {0.0f, 0.0f, "c", 0, 0, 220.5},   // ctr0("c")=0
-    {2.0f, 0.0f, "z", 0, 2, 620.5},   // unknown category: default codes
-    {0.0f, nan_value, "a", 2, 1, 460.5},   // NaN in the float element, AsTrue -> bit 1
+    {2.0f, 5.0f, "a", 2, 3, 860.5},       // ctr0=1, ctr1=1 (key a1)
+    {0.0f, 0.0f, "a", 2, 0, 260.5},       // ctr1 key (a,0) not in table -> default
+    {0.6f, 5.0f, "a", 2, 1, 460.5},       // ctr1=1, x0 <= 1
+    {2.0f, 0.0f, "b", 1, 3, 840.5},       // one-hot eq, ctr1=1 (key b0)
+    {2.0f, 5.0f, "b", 1, 2, 640.5},       // ctr1 key (b,1) not in table
+    {0.0f, 0.0f, "c", 0, 0, 220.5},       // ctr0("c")=0
+    {2.0f, 0.0f, "z", 0, 2, 620.5},       // unknown category: default codes
+    {0.0f, nan_value, "a", 2, 1, 460.5},  // NaN in the float element, AsTrue -> bit 1
 };
 
 static void check_cat_obs(const boxwood::ObliviousTreeEnsemble& e) {
@@ -423,8 +428,7 @@ static void check_cat_obs(const boxwood::ObliviousTreeEnsemble& e) {
     X[2 * i + 1] = cat_obs[i].x1;
     cat[i] = cat_obs[i].cat;
   }
-  const boxwood::Batch B{std::span<const float>(X), n,
-                        {std::span<const std::string_view>(cat)}};
+  const boxwood::Batch B{std::span<const float>(X), n, {std::span<const std::string_view>(cat)}};
   std::vector<uint8_t> li(2 * n);
   std::vector<double> m(n);
   e.leaf_index(B, li);
@@ -481,8 +485,7 @@ static void test_categorical_serialization() {
   check_cat_obs(e2);
 
   for (size_t len = 0; len < bytes.size(); ++len) {
-    CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_bytes(
-        std::span<const std::byte>(bytes.data(), len)));
+    CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_bytes(std::span<const std::byte>(bytes.data(), len)));
   }
 
   std::vector<std::byte> bad = bytes;  // onehot_count[0] breaks the values sum
@@ -535,7 +538,7 @@ static std::string random_numeric_model(uint32_t n_outputs, int n_trees, int max
     std::vector<std::string> bs;
     for (int j = 0; j < border_counts[i]; ++j) bs.push_back(std::to_string(j + 1));
     feats.push_back("{\"flat_feature_index\":" + std::to_string(i) + ",\"borders\":[" + join(bs) +
-                   "],\"nan_value_treatment\":\"" + (i % 2 == 0 ? "AsFalse" : "AsTrue") + "\"}");
+                    "],\"nan_value_treatment\":\"" + (i % 2 == 0 ? "AsFalse" : "AsTrue") + "\"}");
   }
   std::uniform_int_distribution<int> depth_dist(0, max_depth);
   std::uniform_real_distribution<float> leaf_dist(-100.0f, 100.0f);
@@ -561,10 +564,14 @@ static std::string random_numeric_model(uint32_t n_outputs, int n_trees, int max
 // A value for X: mostly inside the border range, with NaN and +/-inf.
 static float random_x(std::mt19937& rng) {
   switch (rng() % 8) {
-    case 0: return std::numeric_limits<float>::quiet_NaN();
-    case 1: return std::numeric_limits<float>::infinity();
-    case 2: return -std::numeric_limits<float>::infinity();
-    default: return std::uniform_real_distribution<float>(-2.0f, 260.0f)(rng);
+    case 0:
+      return std::numeric_limits<float>::quiet_NaN();
+    case 1:
+      return std::numeric_limits<float>::infinity();
+    case 2:
+      return -std::numeric_limits<float>::infinity();
+    default:
+      return std::uniform_real_distribution<float>(-2.0f, 260.0f)(rng);
   }
 }
 
@@ -581,11 +588,16 @@ static void test_binning_255() {
   std::vector<std::string> trees;
   for (int t = 0; t < 255; ++t) trees.push_back(make_tree({make_split(0, std::to_string(t + 1))}, "0,1"));
   for (const bool nan_high : {false, true}) {
-    const std::string f = "{\"flat_feature_index\":0,\"borders\":[" + join(bs) +
-                          "],\"nan_value_treatment\":\"" + (nan_high ? "AsTrue" : "AsFalse") + "\"}";
+    const std::string f = "{\"flat_feature_index\":0,\"borders\":[" + join(bs) + "],\"nan_value_treatment\":\"" +
+                          (nan_high ? "AsTrue" : "AsFalse") + "\"}";
     auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(make_model("RMSE", "1", {"0"}, {f}, trees));
-    std::vector<float> X = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
-                            -std::numeric_limits<float>::infinity(), 0.0f, 1.0f, 255.0f, 256.0f};
+    std::vector<float> X = {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity(),
+                            0.0f,
+                            1.0f,
+                            255.0f,
+                            256.0f};
     for (int j = 0; j < 600; ++j) X.push_back(static_cast<float>(j) * 0.45f - 1.0f);
     const size_t n = X.size();
     for (const std::string& name : boxwood::available_backends()) {
@@ -614,8 +626,7 @@ static void test_backends() {
   const std::vector<size_t> row_counts = {1, 7, 31, 33, 255, 256, 257, 1000};
   for (const auto [K, max_depth] : {std::pair{1u, 5}, std::pair{1u, 8}, std::pair{3u, 5}, std::pair{3u, 8}}) {
     std::mt19937 rng(1234 + K);
-    auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(
-        random_numeric_model(K, 150, max_depth, rng));
+    auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(random_numeric_model(K, 150, max_depth, rng));
     CHECK(e.info().n_trees == 150);
     for (const boxwood::LeafType lt : {boxwood::LeafType::float32, boxwood::LeafType::int8}) {
       e.set_leaf_type(lt);
@@ -729,7 +740,7 @@ static std::string leaf_per_bit_model(const std::vector<std::string>& leaves) {
   std::vector<std::string> feats, splits;
   for (int i = 0; i < 8; ++i) {
     feats.push_back("{\"flat_feature_index\":" + std::to_string(i) +
-                   ",\"borders\":[0],\"nan_value_treatment\":\"AsFalse\"}");
+                    ",\"borders\":[0],\"nan_value_treatment\":\"AsFalse\"}");
     splits.push_back(make_split(i, "0"));
   }
   return make_model("RMSE", "1", {"0"}, feats, {make_tree(splits, join(leaves))});
@@ -777,8 +788,7 @@ static void test_int8_quantization() {
   CHECK(e.to_bytes() == b1);
 
   // All-zero leaves: scale 1, codes 0.
-  auto z = boxwood::ObliviousTreeEnsemble::from_catboost_json(
-      leaf_per_bit_model(std::vector<std::string>(256, "0")));
+  auto z = boxwood::ObliviousTreeEnsemble::from_catboost_json(leaf_per_bit_model(std::vector<std::string>(256, "0")));
   z.set_leaf_type(boxwood::LeafType::int8);
   const std::vector<float> xz(8, 1.f);
   std::vector<double> mz(1);
@@ -797,13 +807,15 @@ static std::string one_cat_model(const std::string& splits, const std::string& l
     "scale_and_bias":[1,[0]],
     "features_info":{
       "float_features":[{"flat_feature_index":0,"borders":[0.0],"nan_value_treatment":"AsFalse"}],
-      "categorical_features":[{"flat_feature_index":1,"values":[)" + std::to_string(ha) + R"(]}],
+      "categorical_features":[{"flat_feature_index":1,"values":[)" +
+         std::to_string(ha) + R"(]}],
       "ctrs":[{"ctr_type":"Borders","target_border_idx":0,"prior_numerator":0.0,
         "prior_denomerator":1.0,"shift":0.0,"scale":1.0,"borders":[0.5],"identifier":"t0",
         "elements":[{"combination_element":"cat_feature_value","cat_feature_index":0}]}]},
     "ctr_data":{"t0":{"hash_stride":3,"counter_denominator":10,"hash_map":[")" +
-    std::to_string(k0a) + R"(",1,3]}},
-    "oblivious_trees":[{"splits":[)" + splits + R"(],"leaf_values":[)" + leaves + R"(]}]})";
+         std::to_string(k0a) + R"(",1,3]}},
+    "oblivious_trees":[{"splits":[)" +
+         splits + R"(],"leaf_values":[)" + leaves + R"(]}]})";
 }
 
 static void test_errors() {
@@ -816,12 +828,10 @@ static void test_errors() {
       make_model("RMSE", "1", {"0"}, {f}, {make_tree(splits, "1")})));
 
   // unknown loss
-  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(
-      make_model("MAE", "1", {"0"}, {}, {})));
+  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(make_model("MAE", "1", {"0"}, {}, {})));
 
   // unknown split type
-  const std::string badsplit =
-      "{\"float_feature_index\":0,\"border\":0,\"split_type\":\"SomethingElse\"}";
+  const std::string badsplit = "{\"float_feature_index\":0,\"border\":0,\"split_type\":\"SomethingElse\"}";
   CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(
       make_model("RMSE", "1", {"0"}, {f}, {make_tree({badsplit}, "1,2")})));
 
@@ -830,26 +840,23 @@ static void test_errors() {
       make_model("RMSE", "1", {"0"}, {f}, {make_tree({make_split(0, "0")}, "1")})));
 
   // split border not among the feature's borders
-  const std::string f2 =
-      "{\"flat_feature_index\":0,\"borders\":[0,1],\"nan_value_treatment\":\"AsFalse\"}";
+  const std::string f2 = "{\"flat_feature_index\":0,\"borders\":[0,1],\"nan_value_treatment\":\"AsFalse\"}";
   CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(
       make_model("RMSE", "1", {"0"}, {f2}, {make_tree({make_split(0, "0.5")}, "1,2")})));
 
   // OneHotFeature split with a value that is not in the feature's values
   const int32_t hq = static_cast<int32_t>(boxwood::cat_hash("q"));
   CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(one_cat_model(
-      "{\"cat_feature_index\":0,\"value\":" + std::to_string(hq) +
-          ",\"split_type\":\"OneHotFeature\"}",
-      "1,2")));
+      "{\"cat_feature_index\":0,\"value\":" + std::to_string(hq) + ",\"split_type\":\"OneHotFeature\"}", "1,2")));
 
   // OnlineCtr split whose split_index does not name a CTR border
-  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(one_cat_model(
-      "{\"split_index\":99,\"border\":0.5,\"split_type\":\"OnlineCtr\"}", "1,2")));
+  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(
+      one_cat_model("{\"split_index\":99,\"border\":0.5,\"split_type\":\"OnlineCtr\"}", "1,2")));
 
   // OnlineCtr split whose border does not match the border of its split_index
   // (float borders: 1, one-hot values: 1, so the CTR border is at index 2).
-  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(one_cat_model(
-      "{\"split_index\":2,\"border\":9.0,\"split_type\":\"OnlineCtr\"}", "1,2")));
+  CHECK_THROWS(boxwood::ObliviousTreeEnsemble::from_catboost_json(
+      one_cat_model("{\"split_index\":2,\"border\":9.0,\"split_type\":\"OnlineCtr\"}", "1,2")));
 
   // shape checks
   const auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model());
@@ -868,8 +875,7 @@ static void test_errors() {
   CHECK_THROWS(cat.predict_margin(boxwood::Batch{std::span<const float>(x2), 1}, m));
   // a categorical span with the wrong number of values
   const std::vector<std::string_view> two = {"a", "b"};
-  boxwood::Batch bad_batch{std::span<const float>(x2), 1,
-                          {std::span<const std::string_view>(two)}};
+  boxwood::Batch bad_batch{std::span<const float>(x2), 1, {std::span<const std::string_view>(two)}};
   CHECK_THROWS(cat.predict_margin(bad_batch, m));
   CHECK_THROWS(cat.leaf_index(bad_batch, one));
   // dictionary-encoded: a code past the dictionary, a code span of the wrong
@@ -940,12 +946,12 @@ static void test_splits() {
 
   // index is the column of Batch.numeric, not the index among split features:
   // the middle float feature has no borders and is therefore not a split feature.
-  const std::string with_gap = make_model(
-      "RMSE", "1", {"0"},
-      {R"({"flat_feature_index":0,"borders":[0],"nan_value_treatment":"AsFalse"})",
-       R"({"flat_feature_index":1,"borders":[],"nan_value_treatment":"AsFalse"})",
-       R"({"flat_feature_index":2,"borders":[5,6],"nan_value_treatment":"AsTrue"})"},
-      {make_tree({make_split(2, "6")}, "1,2")});
+  const std::string with_gap =
+      make_model("RMSE", "1", {"0"},
+                 {R"({"flat_feature_index":0,"borders":[0],"nan_value_treatment":"AsFalse"})",
+                  R"({"flat_feature_index":1,"borders":[],"nan_value_treatment":"AsFalse"})",
+                  R"({"flat_feature_index":2,"borders":[5,6],"nan_value_treatment":"AsTrue"})"},
+                 {make_tree({make_split(2, "6")}, "1,2")});
   const auto g = boxwood::ObliviousTreeEnsemble::from_catboost_json(with_gap);
   const auto gs = g.splits(0);
   CHECK(gs.size() == 1);
@@ -960,8 +966,7 @@ static void test_fit() {
   const std::vector<float> X = {0.f, 0.f, 1.f, 1.f, -1.f, -1.f, 0.5f, 3.f};
   const std::vector<double> y = {0.0, 1.0, 2.0, 3.0};
   const std::vector<double> w = {1.0, 1.0, 1.0, 1.0};
-  boxwood::Batch b{std::span<const float>(X), 4, {}, std::span<const double>(y),
-                  std::span<const double>(w)};
+  boxwood::Batch b{std::span<const float>(X), 4, {}, std::span<const double>(y), std::span<const double>(w)};
   boxwood::Batch none{};
 
   boxwood::FitOptions opt;
@@ -999,8 +1004,7 @@ static void test_fit() {
   CHECK_THROWS(e_reg.fit(b, none, need_hold));
 
   // A holdout with observations gives a finite holdout loss.
-  boxwood::Batch hold{std::span<const float>(X), 4, {}, std::span<const double>(y),
-                     std::span<const double>(w)};
+  boxwood::Batch hold{std::span<const float>(X), 4, {}, std::span<const double>(y), std::span<const double>(w)};
   need_hold.stop.max_iter = 5;
   const boxwood::FitReport rh = e_reg.fit(b, hold, need_hold);
   CHECK(std::isfinite(rh.holdout_loss));
@@ -1112,7 +1116,7 @@ static void test_no_allocations() {
       const size_t start = allocation_count();
       boxwood::Workspace ws = e.make_workspace();
       CHECK(allocation_count() > start);  // the counting works
-      e.predict_margin(D, m, ws);  // hashes the dictionary once
+      e.predict_margin(D, m, ws);         // hashes the dictionary once
       size_t before = allocation_count();
       calls(&ws);
       CHECK(allocation_count() == before);

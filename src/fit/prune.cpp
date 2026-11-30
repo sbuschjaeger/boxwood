@@ -38,12 +38,11 @@ std::vector<double> from_level_basis(std::span<const double> u, uint32_t k) {
   return w;
 }
 
-std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost,
-                                    uint64_t budget) {
+std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost, uint64_t budget) {
   struct Seg {
     double slope;
     uint32_t tree;
-    uint32_t len;   // levels
+    uint32_t len;  // levels
     uint64_t cost;
   };
   std::vector<Seg> segs;
@@ -68,8 +67,7 @@ std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, c
                       static_cast<uint32_t>(b - a), c[b] - c[a]});
     }
   }
-  std::stable_sort(segs.begin(), segs.end(),
-                  [](const Seg& x, const Seg& y) { return x.slope > y.slope; });
+  std::stable_sort(segs.begin(), segs.end(), [](const Seg& x, const Seg& y) { return x.slope > y.slope; });
   std::vector<uint32_t> k(g.size(), 0);
   uint64_t rem = budget;
   for (const Seg& s : segs) {
@@ -131,8 +129,8 @@ PruneResult iht(const FitData& f, std::vector<double> bias, const LevelCost& cos
   };
 
   // J and its gradient in the level basis and the bias, from one pass.
-  auto eval = [&](const std::vector<double>& uu, const std::vector<double>& bb,
-                 std::vector<double>& gu, std::vector<double>& gb) {
+  auto eval = [&](const std::vector<double>& uu, const std::vector<double>& bb, std::vector<double>& gu,
+                  std::vector<double>& gb) {
     std::vector<double> theta(f.total + n_outputs);
     for (uint32_t t = 0; t < T; ++t) {
       const size_t nodes = (size_t{2} << depth[t]) - 1;

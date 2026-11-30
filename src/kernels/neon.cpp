@@ -53,8 +53,12 @@ int8x16_t tree_codes16(const OteView& view, uint32_t t, uint32_t k, uint8x16_t i
                          view.leaf_out_begin[static_cast<size_t>(t) * view.n_outputs + k];
   uint8x16_t r;
   switch (view.depth[t]) {
-    case 5: r = vqtbl2q_u8({{vld1q_u8(table), vld1q_u8(table + 16)}}, idx); break;
-    case 6: r = vqtbl4q_u8(piece64(table, 0), idx); break;
+    case 5:
+      r = vqtbl2q_u8({{vld1q_u8(table), vld1q_u8(table + 16)}}, idx);
+      break;
+    case 6:
+      r = vqtbl4q_u8(piece64(table, 0), idx);
+      break;
     case 7:
     case 8:
       r = vqtbl4q_u8(piece64(table, 0), idx);
@@ -62,12 +66,15 @@ int8x16_t tree_codes16(const OteView& view, uint32_t t, uint32_t k, uint8x16_t i
         r = vqtbx4q_u8(r, piece64(table, p), vsubq_u8(idx, vdupq_n_u8(static_cast<uint8_t>(64 * p))));
       }
       break;
-    default: r = vqtbl1q_u8(vld1q_u8(table), idx); break;  // depth 0..4
+    default:
+      r = vqtbl1q_u8(vld1q_u8(table), idx);
+      break;  // depth 0..4
   }
   return vreinterpretq_s8_u8(r);
 }
 
-void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins) {
+void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+                     double* margins) {
   const uint32_t K = view.n_outputs;
   uint8_t* conds = scratch.conds;
   size_t i0 = 0;

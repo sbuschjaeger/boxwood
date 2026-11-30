@@ -15,8 +15,7 @@
 
 namespace boxwood {
 
-FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout,
-                                        const FitOptions& options,
+FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout, const FitOptions& options,
                                         std::optional<double> sigma) const {
   BW_CHECK(options.lambda >= 0.0, "lambda must be >= 0");
   BW_CHECK(options.learning_rate >= 0.0, "learning_rate must be >= 0");
@@ -102,8 +101,7 @@ uint64_t ObliviousTreeEnsemble::tree_bytes(uint32_t k) const {
   return sizeof(depth_[0]) + k * split + (uint64_t{1} << k) * n_outputs_ * leaf + (q ? sizeof(leaf_scale_[0]) : 0);
 }
 
-FitReport ObliviousTreeEnsemble::fit(const Batch& train, const Batch& holdout,
-                                    const FitOptions& options) {
+FitReport ObliviousTreeEnsemble::fit(const Batch& train, const Batch& holdout, const FitOptions& options) {
   BW_CHECK(!(options.split_budget && options.max_bytes), "give split_budget or max_bytes, not both");
   if (!options.split_budget && !options.max_bytes) {
     FitData d = fit_data(train, holdout, options);
@@ -123,8 +121,7 @@ FitReport ObliviousTreeEnsemble::fit(const Batch& train, const Batch& holdout,
   if (options.split_budget) {
     budget = *options.split_budget;
   } else {
-    const uint64_t rest =
-        to_bytes().size() - (adam_m_.size() + adam_v_.size()) * sizeof(double) - info().tree_bytes;
+    const uint64_t rest = to_bytes().size() - (adam_m_.size() + adam_v_.size()) * sizeof(double) - info().tree_bytes;
     BW_CHECK(*options.max_bytes >= rest,
              "max_bytes is smaller than the model without trees (" + std::to_string(rest) + " bytes)");
     budget = *options.max_bytes - rest;
@@ -180,9 +177,8 @@ FitReport ObliviousTreeEnsemble::run_fit(FitData& d, const FitOptions& options, 
   return r;
 }
 
-uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u,
-                                             const std::vector<uint32_t>& levels,
-                                             const std::vector<double>& bias, double sigma) {
+uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u, const std::vector<uint32_t>& levels,
+                                              const std::vector<double>& bias, double sigma) {
   std::vector<uint8_t> new_depth;
   std::vector<uint32_t> new_split_feature;
   std::vector<uint8_t> new_split_kind, new_split_arg;

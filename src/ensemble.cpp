@@ -29,8 +29,8 @@ constexpr size_t min_blocks_per_thread = 4;
 /// for which its largest |w| is at most M / 2^d, so a tree with small leaves
 /// gets a finer step, and the codes round-half-away-from-zero(w / step)
 /// clamped to [-127, 127]. Writes the codes to `q` and the steps to `step`.
-void quantize_leaves(std::span<const float> values, std::span<const uint32_t> leaf_begin,
-                     std::vector<int8_t>& q, std::vector<float>& step) {
+void quantize_leaves(std::span<const float> values, std::span<const uint32_t> leaf_begin, std::vector<int8_t>& q,
+                     std::vector<float>& step) {
   const size_t T = leaf_begin.size() - 1;
   std::vector<float> tree_max(T, 0.0f);
   for (size_t t = 0; t < T; ++t) {
@@ -85,7 +85,8 @@ bool dictionary_hashes(const Batch& batch, size_t n_categorical, std::vector<std
     BW_CHECK(std::all_of(codes.begin(), codes.end(), [&](uint32_t code) { return code < size; }),
              "a categorical code is not less than its dictionary's size");
     hashes[c].clear();
-    for (const std::string_view value : batch.categorical[c]) hashes[c].push_back(static_cast<int32_t>(cat_hash(value)));
+    for (const std::string_view value : batch.categorical[c])
+      hashes[c].push_back(static_cast<int32_t>(cat_hash(value)));
   }
   return true;
 }
@@ -163,8 +164,8 @@ OteView ObliviousTreeEnsemble::kernel_view() const {
   view.n_outputs = n_outputs_;
   view.n_trees = static_cast<uint32_t>(depth_.size());
   view.n_numeric_features = static_cast<uint32_t>(numeric_column_.size());
-  view.n_features = view.n_numeric_features + static_cast<uint32_t>(onehot_column_.size()) +
-                 static_cast<uint32_t>(ctr_table_.size());
+  view.n_features =
+      view.n_numeric_features + static_cast<uint32_t>(onehot_column_.size()) + static_cast<uint32_t>(ctr_table_.size());
   view.n_numeric = n_numeric_;
   view.n_categorical = n_categorical_;
   view.numeric_column = numeric_column_.data();
@@ -216,8 +217,8 @@ OteView ObliviousTreeEnsemble::kernel_view() const {
 }
 
 template <class T, class Kernel>
-void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace,
-                                          Kernel kernel) const {
+void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs,
+                                           Workspace& workspace, Kernel kernel) const {
   BW_CHECK(batch.numeric.size() == batch.n * n_numeric_, "batch.numeric size does not match n * n_numeric");
   WorkspaceBuffers& buffers = *workspace.buffers_;
   const bool dict = dictionary_hashes(batch, n_categorical_, buffers.dict_hash);
@@ -244,7 +245,8 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out,
       const size_t n_obs = partial >= min_padded ? n_real + backend.group_size - partial : n_real;
       if (n_obs != n_real) {
         std::copy(block_rows, block_rows + n_real * n_numeric_, thread_buffers.x_pad.begin());
-        std::fill(thread_buffers.x_pad.begin() + n_real * n_numeric_, thread_buffers.x_pad.begin() + n_obs * n_numeric_, 0.0f);
+        std::fill(thread_buffers.x_pad.begin() + n_real * n_numeric_, thread_buffers.x_pad.begin() + n_obs * n_numeric_,
+                  0.0f);
         block_rows = thread_buffers.x_pad.data();
       }
       // The backends see no strings: each categorical value goes in as its hash
@@ -277,10 +279,13 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out,
     const decltype(run)& part;
     size_t blocks, n_threads;
   } call{run, blocks, n_threads};
-  pool_->run(static_cast<unsigned>(n_threads), [](void* ctx, unsigned t) {
-    const Call& c = *static_cast<const Call*>(ctx);
-    c.part(t, c.blocks * t / c.n_threads, c.blocks * (t + 1) / c.n_threads);
-  }, &call);
+  pool_->run(
+      static_cast<unsigned>(n_threads),
+      [](void* ctx, unsigned t) {
+        const Call& c = *static_cast<const Call*>(ctx);
+        c.part(t, c.blocks * t / c.n_threads, c.blocks * (t + 1) / c.n_threads);
+      },
+      &call);
 }
 
 void ObliviousTreeEnsemble::predict_margin(const Batch& batch, std::span<double> out) const {
@@ -289,8 +294,8 @@ void ObliviousTreeEnsemble::predict_margin(const Batch& batch, std::span<double>
 
 void ObliviousTreeEnsemble::predict_margin(const Batch& batch, std::span<double> out, Workspace& workspace) const {
   for_each_block(batch, out, n_outputs_, workspace,
-                 [&](const Backend& backend, const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
-                     double* margins) {
+                 [&](const Backend& backend, const OteView& view, const uint8_t* codes, size_t n_obs,
+                     const BlockScratch& scratch, double* margins) {
                    for (size_t i = 0; i < n_obs; ++i) std::copy(bias_.begin(), bias_.end(), margins + i * n_outputs_);
                    backend.accumulate(view, codes, n_obs, scratch, margins);
                  });
@@ -328,9 +333,10 @@ void ObliviousTreeEnsemble::leaf_index(const Batch& batch, std::span<uint8_t> ou
 }
 
 void ObliviousTreeEnsemble::leaf_index(const Batch& batch, std::span<uint8_t> out, Workspace& workspace) const {
-  for_each_block(batch, out, depth_.size(), workspace,
-                 [](const Backend& backend, const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
-                    uint8_t* leaves) { backend.leaf_index(view, codes, n_obs, scratch, leaves); });
+  for_each_block(
+      batch, out, depth_.size(), workspace,
+      [](const Backend& backend, const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+         uint8_t* leaves) { backend.leaf_index(view, codes, n_obs, scratch, leaves); });
 }
 
 Workspace ObliviousTreeEnsemble::make_workspace() const {
@@ -364,7 +370,8 @@ double ObliviousTreeEnsemble::leaf_value(size_t j, size_t tree) const {
 std::vector<float> ObliviousTreeEnsemble::float_leaves() const {
   std::vector<float> values(tables_->leaf_begin.back());
   for (size_t t = 0; t < depth_.size(); ++t) {
-    for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) values[j] = static_cast<float>(leaf_value(j, t));
+    for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j)
+      values[j] = static_cast<float>(leaf_value(j, t));
   }
   return values;
 }
@@ -390,7 +397,6 @@ void ObliviousTreeEnsemble::set_leaf_type(LeafType type) {
   store_leaves(std::move(values));
 }
 
-
 Info ObliviousTreeEnsemble::info() const {
   Info i;
   i.task = task_;
@@ -406,9 +412,8 @@ Info ObliviousTreeEnsemble::info() const {
   i.categorical_flat_index = categorical_flat_index_;
   i.fit_lambda = fit_lambda_;
   i.fit_sigma = fit_sigma_;
-  i.fit_optimizer = std::isnan(fit_lambda_)
-      ? std::string()
-      : optimizer_name(static_cast<OptimizerKind>(fit_optimizer_));
+  i.fit_optimizer =
+      std::isnan(fit_lambda_) ? std::string() : optimizer_name(static_cast<OptimizerKind>(fit_optimizer_));
   return i;
 }
 

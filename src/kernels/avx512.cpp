@@ -90,8 +90,7 @@ void cond_masks(const OteView& view, const uint8_t* codes, size_t n_obs, size_t 
     const __m512i x = _mm512_loadu_si512(
         reinterpret_cast<const void*>(codes + static_cast<size_t>(view.cond_feature[c]) * n_obs + i0));
     const __m512i arg = _mm512_set1_epi8(static_cast<char>(view.cond_arg[c]));
-    masks[c] = _cvtmask64_u64(view.cond_kind[c] != 0 ? _mm512_cmpeq_epi8_mask(x, arg)
-                                                  : _mm512_cmpgt_epu8_mask(x, arg));
+    masks[c] = _cvtmask64_u64(view.cond_kind[c] != 0 ? _mm512_cmpeq_epi8_mask(x, arg) : _mm512_cmpgt_epu8_mask(x, arg));
   }
 }
 
@@ -147,7 +146,8 @@ void copy_margins(double* margins, uint32_t n_outputs, size_t i0, double* m, Obs
   }
 }
 
-void accumulate_float(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins) {
+void accumulate_float(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+                      double* margins) {
   const uint32_t K = view.n_outputs;
   // The margins of one 64-observation group in lookup order: m[64k + 16q + j] is
   // output k of observation 4j + q (acc[2q] holds j < 8, acc[2q + 1] holds j >= 8).
@@ -172,11 +172,21 @@ void accumulate_float(const OteView& view, const uint8_t* codes, size_t n_obs, c
         for (uint32_t t = t0; t < t1; ++t) {
           const __m512i ix = K > 1 ? idx[t - t0] : leaf_bytes64(view, masks, t);
           switch (view.depth[t]) {
-            case 5: add_tree<1>(acc, view, ix, t, k); break;
-            case 6: add_tree<2>(acc, view, ix, t, k); break;
-            case 7: add_tree<4>(acc, view, ix, t, k); break;
-            case 8: add_tree<8>(acc, view, ix, t, k); break;
-            default: add_tree<0>(acc, view, ix, t, k); break;  // depth 0..4
+            case 5:
+              add_tree<1>(acc, view, ix, t, k);
+              break;
+            case 6:
+              add_tree<2>(acc, view, ix, t, k);
+              break;
+            case 7:
+              add_tree<4>(acc, view, ix, t, k);
+              break;
+            case 8:
+              add_tree<8>(acc, view, ix, t, k);
+              break;
+            default:
+              add_tree<0>(acc, view, ix, t, k);
+              break;  // depth 0..4
           }
         }
         for (int i = 0; i < 8; ++i) _mm512_storeu_pd(m + 64 * k + 8 * i, acc[i]);
@@ -218,20 +228,28 @@ __m512i tree_codes64(const OteView& view, uint32_t t, uint32_t k, __m512i idx) {
     case 5:
       return _mm512_permutexvar_epi8(
           idx, _mm512_zextsi256_si512(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(table))));
-    case 6: return _mm512_permutexvar_epi8(idx, part(0));
-    case 7: return _mm512_permutex2var_epi8(part(0), idx, part(1));
+    case 6:
+      return _mm512_permutexvar_epi8(idx, part(0));
+    case 7:
+      return _mm512_permutex2var_epi8(part(0), idx, part(1));
     case 8:
       return _mm512_mask_blend_epi8(_mm512_movepi8_mask(idx), _mm512_permutex2var_epi8(part(0), idx, part(1)),
                                     _mm512_permutex2var_epi8(part(2), idx, part(3)));
-    default: return lookup_q<1>(table, idx);  // depth 0..4
+    default:
+      return lookup_q<1>(table, idx);  // depth 0..4
   }
 #else
   switch (view.depth[t]) {
-    case 5: return lookup_q<2>(table, idx);
-    case 6: return lookup_q<4>(table, idx);
-    case 7: return lookup_q<8>(table, idx);
-    case 8: return lookup_q<16>(table, idx);
-    default: return lookup_q<1>(table, idx);  // depth 0..4
+    case 5:
+      return lookup_q<2>(table, idx);
+    case 6:
+      return lookup_q<4>(table, idx);
+    case 7:
+      return lookup_q<8>(table, idx);
+    case 8:
+      return lookup_q<16>(table, idx);
+    default:
+      return lookup_q<1>(table, idx);  // depth 0..4
   }
 #endif
 }
@@ -249,8 +267,8 @@ void add_four(__m512i* sum, const __m512i* q, uint32_t mult) {
   const __m512i b = _mm512_unpackhi_epi8(q[0], q[1]);
   const __m512i c = _mm512_unpacklo_epi8(q[2], q[3]);
   const __m512i d = _mm512_unpackhi_epi8(q[2], q[3]);
-  const __m512i n_obs[4] = {_mm512_unpacklo_epi16(a, c), _mm512_unpackhi_epi16(a, c),
-                           _mm512_unpacklo_epi16(b, d), _mm512_unpackhi_epi16(b, d)};
+  const __m512i n_obs[4] = {_mm512_unpacklo_epi16(a, c), _mm512_unpackhi_epi16(a, c), _mm512_unpacklo_epi16(b, d),
+                            _mm512_unpackhi_epi16(b, d)};
   const __m512i m = _mm512_set1_epi32(static_cast<int>(mult));
 #if BOXWOOD_AVX512_VBMI
   for (int i = 0; i < 4; ++i) sum[i] = _mm512_dpbusd_epi32(sum[i], m, n_obs[i]);
@@ -262,7 +280,8 @@ void add_four(__m512i* sum, const __m512i* q, uint32_t mult) {
 #endif
 }
 
-void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins) {
+void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+                     double* margins) {
   const uint32_t K = view.n_outputs;
   // The float64 sums of sum[i] are stored at m[64k + 16i + 8h + e]: h = 0
   // is the low half of sum[i] (128-bit lanes 0 and 1), h = 1 the high half,
@@ -316,8 +335,7 @@ void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, co
 }
 
 void encode_numeric(const OteView& view, const float* rows, size_t n_obs, uint8_t* codes) {
-  const __m512i seq =
-      _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+  const __m512i seq = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
   const int n = static_cast<int>(view.n_numeric);
   const size_t full = n_obs - n_obs % 16;  // the rest goes through the scalar code
   for (uint32_t f = 0; f < view.n_numeric_features; ++f) {
@@ -335,8 +353,8 @@ void encode_numeric(const OteView& view, const float* rows, size_t n_obs, uint8_
     uint8_t* c = codes + static_cast<size_t>(f) * n_obs;
     for (size_t i = 0; i < full; i += 16) {
       // Gather the 16 values of this feature from the row-major rows.
-      const __m512i off = _mm512_mullo_epi32(
-          _mm512_add_epi32(_mm512_set1_epi32(static_cast<int>(i)), seq), _mm512_set1_epi32(n));
+      const __m512i off =
+          _mm512_mullo_epi32(_mm512_add_epi32(_mm512_set1_epi32(static_cast<int>(i)), seq), _mm512_set1_epi32(n));
       const __m512 val = _mm512_i32gather_ps(off, x, 4);
       __m512i h = _mm512_setzero_si512();
       for (int l = 0; l < 4; ++l) h = search_step(h, val, lookup<0>(top, h));
@@ -348,8 +366,7 @@ void encode_numeric(const OteView& view, const float* rows, size_t n_obs, uint8_
       __m512i code = _mm512_sub_epi32(h, _mm512_set1_epi32(255));
       if (view.nan_high[f] != 0) {
         const __mmask16 is_nan = _mm512_cmp_ps_mask(val, val, _CMP_UNORD_Q);
-        const __m512i high = _mm512_set1_epi32(
-            static_cast<int>(view.border_begin[f + 1] - view.border_begin[f]));
+        const __m512i high = _mm512_set1_epi32(static_cast<int>(view.border_begin[f + 1] - view.border_begin[f]));
         code = _mm512_mask_mov_epi32(code, is_nan, high);
       }
       // Pack the 16 codes (0..255) into 16 bytes.
@@ -403,8 +420,8 @@ void ctr_lookup(const OteView& view, uint32_t q, const uint64_t* hash, size_t n_
 
 }  // namespace
 
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes) {
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes) {
   encode_numeric(view, rows, n_obs, codes);
 #if BOXWOOD_AVX512_VBMI
   scalar::encode_categorical(view, rows, cat_hashes, n_obs, ctr_lookup, scratch, codes);

@@ -29,8 +29,7 @@ using LevelCost = std::vector<std::vector<uint64_t>>;
 /// segments of decreasing slope (gain per cost); the segments of all trees are
 /// taken greedily by slope (descending, ties: lower tree index first) while
 /// their costs fit into `budget`, stopping at the first segment that does not fit.
-std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost,
-                                    uint64_t budget);
+std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost, uint64_t budget);
 
 /// The result of iterative hard thresholding, all in the units of the fit:
 /// the level basis of every tree and output (zeroed above the kept levels),

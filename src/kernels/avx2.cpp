@@ -50,8 +50,8 @@ __m256i leaf_vec(const OteView& view, const uint8_t* conds, uint32_t t) {
   __m256i idx = _mm256_setzero_si256();
   const uint32_t s0 = view.split_begin[t];
   for (uint32_t l = 0; l < view.depth[t]; ++l) {
-    const __m256i hit = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(conds + 32 * static_cast<size_t>(view.split_cond[s0 + l])));
+    const __m256i hit =
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(conds + 32 * static_cast<size_t>(view.split_cond[s0 + l])));
     idx = _mm256_or_si256(idx, _mm256_and_si256(hit, _mm256_set1_epi8(static_cast<char>(1u << l))));
   }
   return idx;
@@ -86,9 +86,12 @@ __m256 lookup(const float* table, __m256i idx) {
 __m256 tree_leaves8(const OteView& view, uint32_t t, uint32_t k, __m256i li) {
   const float* table = view.leaves_by_output + view.leaf_out_begin[static_cast<size_t>(t) * view.n_outputs + k];
   switch (view.depth[t]) {
-    case 4: return lookup<2>(table, li);
-    case 5: return lookup<4>(table, li);
-    default: return lookup<1>(table, li);  // depth 0..3
+    case 4:
+      return lookup<2>(table, li);
+    case 5:
+      return lookup<4>(table, li);
+    default:
+      return lookup<1>(table, li);  // depth 0..3
   }
 }
 
@@ -117,11 +120,16 @@ __m256i lookup_q(const int8_t* table, __m256i idx) {
 __m256i tree_codes32(const OteView& view, uint32_t t, uint32_t k, __m256i idx) {
   const int8_t* table = view.leaves_q_by_output + view.leaf_out_begin[static_cast<size_t>(t) * view.n_outputs + k];
   switch (view.depth[t]) {
-    case 5: return lookup_q<2>(table, idx);
-    case 6: return lookup_q<4>(table, idx);
-    case 7: return lookup_q<8>(table, idx);
-    case 8: return lookup_q<16>(table, idx);
-    default: return lookup_q<1>(table, idx);  // depth 0..4
+    case 5:
+      return lookup_q<2>(table, idx);
+    case 6:
+      return lookup_q<4>(table, idx);
+    case 7:
+      return lookup_q<8>(table, idx);
+    case 8:
+      return lookup_q<16>(table, idx);
+    default:
+      return lookup_q<1>(table, idx);  // depth 0..4
   }
 }
 
@@ -156,8 +164,8 @@ void encode_numeric(const OteView& view, const float* rows, size_t n_obs, uint8_
     uint8_t* c = codes + static_cast<size_t>(f) * n_obs;
     for (size_t i = 0; i < full; i += 8) {
       // Gather the 8 values of this feature from the row-major rows.
-      const __m256i off = _mm256_add_epi32(_mm256_set1_epi32(static_cast<int>(i) * n),
-                                           _mm256_mullo_epi32(seq, _mm256_set1_epi32(n)));
+      const __m256i off =
+          _mm256_add_epi32(_mm256_set1_epi32(static_cast<int>(i) * n), _mm256_mullo_epi32(seq, _mm256_set1_epi32(n)));
       const __m256 val = _mm256_i32gather_ps(x, off, 4);
       __m256i h = _mm256_setzero_si256();
       for (int l = 0; l < 3; ++l) h = search_step<1>(h, val, t, 0);
@@ -169,10 +177,8 @@ void encode_numeric(const OteView& view, const float* rows, size_t n_obs, uint8_
       __m256i code = _mm256_sub_epi32(h, _mm256_set1_epi32(255));
       if (view.nan_high[f] != 0) {
         const __m256 is_nan = _mm256_cmp_ps(val, val, _CMP_UNORD_Q);
-        const __m256i high = _mm256_set1_epi32(
-            static_cast<int>(view.border_begin[f + 1] - view.border_begin[f]));
-        code = _mm256_castps_si256(_mm256_blendv_ps(_mm256_castsi256_ps(code),
-                                                   _mm256_castsi256_ps(high), is_nan));
+        const __m256i high = _mm256_set1_epi32(static_cast<int>(view.border_begin[f + 1] - view.border_begin[f]));
+        code = _mm256_castps_si256(_mm256_blendv_ps(_mm256_castsi256_ps(code), _mm256_castsi256_ps(high), is_nan));
       }
       // Pack the 8 codes (0..255) into 8 bytes.
       const __m128i lo = _mm256_castsi256_si128(code);
@@ -194,8 +200,7 @@ constexpr uint32_t max_permute_depth = 5;
 
 /// Adds output k of trees [t0, t0 + nb) to the margins m[j * K] of 32 observations,
 /// with the leaf bytes idx[b] of tree t0 + b.
-void add_block(const OteView& view, uint32_t t0, uint32_t nb, uint32_t k, const uint8_t (*idx)[32],
-               double* m) {
+void add_block(const OteView& view, uint32_t t0, uint32_t nb, uint32_t k, const uint8_t (*idx)[32], double* m) {
   const size_t K = view.n_outputs;
   // acc[i] holds observations 4i .. 4i + 3: eight independent sums, so the adds of
   // one tree do not wait for each other.
@@ -217,8 +222,7 @@ void add_block(const OteView& view, uint32_t t0, uint32_t nb, uint32_t k, const 
       const float* tb = view.leaves_by_output + view.leaf_out_begin[static_cast<size_t>(t) * K + k];
       const uint8_t* ib = idx[b];
       for (int i = 0; i < 8; ++i) {
-        const __m128 val =
-            _mm_setr_ps(tb[ib[4 * i]], tb[ib[4 * i + 1]], tb[ib[4 * i + 2]], tb[ib[4 * i + 3]]);
+        const __m128 val = _mm_setr_ps(tb[ib[4 * i]], tb[ib[4 * i + 1]], tb[ib[4 * i + 2]], tb[ib[4 * i + 3]]);
         acc[i] = _mm256_add_pd(acc[i], _mm256_cvtps_pd(val));
       }
     }
@@ -230,7 +234,8 @@ void add_block(const OteView& view, uint32_t t0, uint32_t nb, uint32_t k, const 
   }
 }
 
-void accumulate_float(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins) {
+void accumulate_float(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+                      double* margins) {
   uint8_t* conds = scratch.conds;
   size_t i0 = 0;
   for (; i0 + 32 <= n_obs; i0 += 32) {
@@ -259,8 +264,8 @@ void add_four(__m256i* sum, const __m256i* q, uint32_t mult) {
   const __m256i b = _mm256_unpackhi_epi8(q[0], q[1]);
   const __m256i c = _mm256_unpacklo_epi8(q[2], q[3]);
   const __m256i d = _mm256_unpackhi_epi8(q[2], q[3]);
-  const __m256i n_obs[4] = {_mm256_unpacklo_epi16(a, c), _mm256_unpackhi_epi16(a, c),
-                           _mm256_unpacklo_epi16(b, d), _mm256_unpackhi_epi16(b, d)};
+  const __m256i n_obs[4] = {_mm256_unpacklo_epi16(a, c), _mm256_unpackhi_epi16(a, c), _mm256_unpacklo_epi16(b, d),
+                            _mm256_unpackhi_epi16(b, d)};
   const __m256i m = _mm256_set1_epi32(static_cast<int>(mult));
   const __m256i ones = _mm256_set1_epi16(1);
   for (int i = 0; i < 4; ++i) {
@@ -268,7 +273,8 @@ void add_four(__m256i* sum, const __m256i* q, uint32_t mult) {
   }
 }
 
-void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins) {
+void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch,
+                     double* margins) {
   const uint32_t K = view.n_outputs;
   // Observation of element e of the float64 sums of sum[i]'s low half (h = 0) and
   // high half (h = 1): observations 4i + e, then 16 + 4i + e. The margins of one
@@ -338,8 +344,8 @@ void accumulate_int8(const OteView& view, const uint8_t* codes, size_t n_obs, co
 
 }  // namespace
 
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes) {
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes) {
   encode_numeric(view, rows, n_obs, codes);
   scalar::encode_categorical(view, rows, cat_hashes, n_obs, scalar::ctr_lookup, scratch, codes);
 }
@@ -386,8 +392,10 @@ void leaves_one(const OteView& view, const uint8_t* codes, size_t n_obs, size_t 
     for (uint32_t p = 0; p < pieces; ++p) {
       // feature ^ (p << 4) is 0..15 for the slots of piece p; adding 0x70 with saturation sets bit 7
       // for all others, for which the shuffle gives 0.
-      const __m256i piece = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i*>(table + 16 * p)));
-      const __m256i sel = _mm256_adds_epu8(_mm256_xor_si256(feature, _mm256_set1_epi8(static_cast<char>(p << 4))), bias);
+      const __m256i piece =
+          _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i*>(table + 16 * p)));
+      const __m256i sel =
+          _mm256_adds_epu8(_mm256_xor_si256(feature, _mm256_set1_epi8(static_cast<char>(p << 4))), bias);
       x = _mm256_or_si256(x, _mm256_shuffle_epi8(piece, sel));
     }
     // Unsigned bytes: code <= arg is max(code, arg) == arg.

@@ -138,8 +138,7 @@ uint64_t city_hash64(std::string_view s) {
     w = weak_hash_at(d, i + 32, z + w.second, y);
     std::swap(z, x);
   }
-  return hash_len16(hash_len16(v.first, w.first) + shift_mix(y) * k1 + z,
-                    hash_len16(v.second, w.second) + x);
+  return hash_len16(hash_len16(v.first, w.first) + shift_mix(y) * k1 + z, hash_len16(v.second, w.second) + x);
 }
 
 uint32_t cat_hash(std::string_view s) { return static_cast<uint32_t>(city_hash64(s)); }

@@ -48,10 +48,10 @@ struct FitData {
   uint32_t n_outputs = 1;
   uint32_t n_trees = 0;
   const uint32_t* leaf_begin = nullptr;  // n_trees + 1
-  size_t total = 0;                     // number of leaf values
+  size_t total = 0;                      // number of leaf values
   double lambda = 0.0;
-  double sigma = 1.0;                   // regression scale, 1 otherwise
-  std::vector<double> anchor;           // total values: the leaves at the start of the fit
+  double sigma = 1.0;          // regression scale, 1 otherwise
+  std::vector<double> anchor;  // total values: the leaves at the start of the fit
   StopRule stop;
   FitObservations train;
   FitObservations hold;  // n = 0: no holdout
@@ -81,8 +81,7 @@ struct PassSums {
 
 /// F = bias + the leaf value of every tree the observation falls in, read from the flat
 /// `theta`. `leaf_x` is the observation's leaf index per tree (n_trees values).
-inline void margin_from_theta(const FitData& f, const uint8_t* leaf_x, const double* theta,
-                             double* margin) {
+inline void margin_from_theta(const FitData& f, const uint8_t* leaf_x, const double* theta, double* margin) {
   for (uint32_t k = 0; k < f.n_outputs; ++k) margin[k] = theta[f.total + k];
   for (uint32_t t = 0; t < f.n_trees; ++t) {
     const double* lv = theta + f.leaf_begin[t] + static_cast<size_t>(leaf_x[t]) * f.n_outputs;
@@ -138,8 +137,8 @@ inline double objective_at(const FitData& f, const PassSums& sums, std::span<con
 
 /// The full-batch gradient and curvature of parameter `j` from the pass sums:
 /// the normalized loss derivative plus, for a leaf value, the penalty term.
-inline void grad_curv(const FitData& f, const PassSums& s, std::span<const double> theta, size_t j,
-                     double& grad, double& curv) {
+inline void grad_curv(const FitData& f, const PassSums& s, std::span<const double> theta, size_t j, double& grad,
+                      double& curv) {
   const bool leaf_val = j < f.total;
   grad = s.g[j] / s.weight_sum + (leaf_val ? f.lambda * (theta[j] - f.anchor[j]) : 0.0);
   curv = s.h[j] / s.weight_sum + (leaf_val ? f.lambda : 0.0);
@@ -168,7 +167,7 @@ auto with_loss(Task task, Fn fn) -> decltype(fn(Squared{})) {
 /// of the best run (what `update` uses later). With a holdout a run improves
 /// only with a strictly lower holdout loss; if no run beats the start, the
 /// report says `no_gain` and `theta` stays at the start parameters.
-FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta,
-                       double& fit_lambda, AdamState& st);
+FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta, double& fit_lambda,
+                       AdamState& st);
 
 }  // namespace boxwood

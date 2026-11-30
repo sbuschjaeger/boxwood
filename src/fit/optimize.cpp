@@ -155,7 +155,8 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
 
   // F: the margins; g, h: the loss derivatives at F. trial_g, trial_h: the
   // derivatives at the margins of the last data_loss call.
-  std::vector<double> margin(n * n_outputs), Fc(n_outputs), g(n * n_outputs), h(n * n_outputs), trial_g(n * n_outputs), trial_h(n * n_outputs);
+  std::vector<double> margin(n * n_outputs), Fc(n_outputs), g(n * n_outputs), h(n * n_outputs), trial_g(n * n_outputs),
+      trial_h(n * n_outputs);
   for (size_t i = 0; i < n; ++i) margin_from_theta(f, &leaf[i * T], theta.data(), &margin[i * n_outputs]);
   // Mean weighted loss with the margins moved by c * step[slot(i) + k].
   const auto data_loss = [&](const auto& slot, const std::vector<double>& step, double c) {
@@ -345,8 +346,8 @@ constexpr int path_patience = 2;
 
 }  // namespace
 
-FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta,
-                       double& fit_lambda, AdamState& st) {
+FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta, double& fit_lambda,
+                       AdamState& st) {
   const bool has_hold = d.hold.n > 0;
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double hold_start = has_hold ? holdout_loss_at(task, d, theta) : nan;

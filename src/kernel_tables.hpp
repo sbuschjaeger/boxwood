@@ -64,7 +64,7 @@ struct KernelTables {
   // The leaf values of each tree and output stored contiguous (leaves[j*K + k]
   // over j), padded with zeros to at least 16 entries, so the SIMD backends can
   // look a leaf up with register permutes.
-  std::vector<float> leaves_by_output;      // Float32
+  std::vector<float> leaves_by_output;     // Float32
   std::vector<int8_t> leaves_q_by_output;  // Int8
   std::vector<uint32_t> leaf_out_begin;    // T*K + 1, into either table
 

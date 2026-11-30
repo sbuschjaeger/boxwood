@@ -41,32 +41,32 @@ inline uint32_t ctr_slot(uint64_t key, uint32_t mask) {
 struct OteView {
   uint32_t n_outputs = 0;
   uint32_t n_trees = 0;
-  uint32_t n_features = 0;       // all split features
+  uint32_t n_features = 0;          // all split features
   uint32_t n_numeric_features = 0;  // the numeric ones, the first F codes
-  uint32_t n_numeric = 0;        // columns of the input matrix
-  uint32_t n_categorical = 0;    // categorical columns of the input
+  uint32_t n_numeric = 0;           // columns of the input matrix
+  uint32_t n_categorical = 0;       // categorical columns of the input
   const uint32_t* numeric_column = nullptr;
   const uint32_t* border_begin = nullptr;  // F + 1, into the stored borders
-  const float* border_heap = nullptr;  // F * 256: each feature's search tree (see encode_numeric)
+  const float* border_heap = nullptr;      // F * 256: each feature's search tree (see encode_numeric)
   const uint8_t* nan_high = nullptr;
 
   // One-hot split features: code = 1 + position of the observation's signed hash in the
   // values, 0 if the value is not there.
   uint32_t n_onehot = 0;
-  const uint32_t* onehot_column = nullptr;      // categorical feature index
+  const uint32_t* onehot_column = nullptr;       // categorical feature index
   const uint32_t* onehot_value_begin = nullptr;  // G + 1, into onehot_values
   const int32_t* onehot_values = nullptr;
 
   // CTR projections: the elements that build the combination hash, one byte of
   // kind per element, structure of arrays, elements of all projections concatenated.
   uint32_t n_projections = 0;
-  uint32_t max_projection = 0;  // the elements of the longest projection
+  uint32_t max_projection = 0;                // the elements of the longest projection
   const uint32_t* proj_elem_begin = nullptr;  // P + 1, into the elem arrays
-  const uint8_t* elem_kind = nullptr;  // 0 = category hash, 1 = float border, 2 = category equals value
-  const uint32_t* elem_column = nullptr;  // categorical index (kinds 0, 2), numeric column (kind 1)
-  const float* elem_border = nullptr;     // kind 1
-  const uint8_t* elem_nan_high = nullptr;  // kind 1: the float feature's NaN treatment
-  const int32_t* elem_value = nullptr;     // kind 2
+  const uint8_t* elem_kind = nullptr;         // 0 = category hash, 1 = float border, 2 = category equals value
+  const uint32_t* elem_column = nullptr;      // categorical index (kinds 0, 2), numeric column (kind 1)
+  const float* elem_border = nullptr;         // kind 1
+  const uint8_t* elem_nan_high = nullptr;     // kind 1: the float feature's NaN treatment
+  const int32_t* elem_value = nullptr;        // kind 2
 
   // CTR tables: each table's keys in an open-addressing hash table of a
   // power-of-two size (linear probing from ctr_slot), so a lookup is one probe
@@ -76,9 +76,9 @@ struct OteView {
   const uint32_t* table_projection = nullptr;  // projection of each table
   const uint32_t* table_slot_begin = nullptr;  // Q + 1, into table_slot_keys
   const uint64_t* table_slot_keys = nullptr;
-  const uint64_t* table_empty_key = nullptr;   // Q
-  const uint32_t* table_ctr_begin = nullptr;   // Q + 1, into table_ctrs
-  const uint32_t* table_ctrs = nullptr;        // the CTRs, grouped by table
+  const uint64_t* table_empty_key = nullptr;  // Q
+  const uint32_t* table_ctr_begin = nullptr;  // Q + 1, into table_ctrs
+  const uint32_t* table_ctrs = nullptr;       // the CTRs, grouped by table
   // The order in which the kernels hash the tables' projections: sorted by
   // their elements, so a projection shares the longest possible prefix of
   // elements with the one before; table_shared[j] is the length of that
@@ -91,7 +91,7 @@ struct OteView {
   // of CTR r at slot s of its table is ctr_slot_codes[ctr_slot_code_begin[r] + s]:
   // the CTRs of a table share its slots, and each has its own codes for them.
   uint32_t n_ctr = 0;
-  const uint32_t* ctr_table = nullptr;  // table of each CTR
+  const uint32_t* ctr_table = nullptr;            // table of each CTR
   const uint32_t* ctr_slot_code_begin = nullptr;  // R + 1, into ctr_slot_codes
   const uint8_t* ctr_slot_codes = nullptr;
 
@@ -146,7 +146,8 @@ constexpr size_t block_size = 256;
 /// buffers carry nothing from one call to the next.
 struct BlockScratch {
   uint64_t* level = nullptr;  // (max_projection + 1) * kBlockSize: the projection hashes (encode_categorical)
-  uint8_t* conds = nullptr;   // 32 * n_conds bytes: the split-condition results of a vector group (leaves_one: 1 byte each)
+  uint8_t* conds =
+      nullptr;  // 32 * n_conds bytes: the split-condition results of a vector group (leaves_one: 1 byte each)
   uint64_t* masks = nullptr;  // n_conds: the split-condition results of 64 observations as bits (AVX-512)
   double* margins = nullptr;  // 64 * K: the margins of one vector group (SIMD accumulate)
   uint8_t* leaves = nullptr;  // n_trees rounded up to 8: the leaf indices of one observation (leaves_one)
@@ -176,8 +177,8 @@ void leaves_one(const OteView& view, const uint8_t* codes, size_t n_obs, size_t 
                 uint8_t* idx);
 
 /// A backend's leaves_one.
-using LeavesOne = void (*)(const OteView& view, const uint8_t* codes, size_t n_obs, size_t i, const BlockScratch& scratch,
-                uint8_t* idx);
+using LeavesOne = void (*)(const OteView& view, const uint8_t* codes, size_t n_obs, size_t i,
+                           const BlockScratch& scratch, uint8_t* idx);
 
 /// Writes the numeric codes of observations [i0, n_obs) (see encode_numeric).
 void encode_numeric_tail(const OteView& view, const float* rows, size_t n_obs, size_t i0, uint8_t* codes);
@@ -203,8 +204,8 @@ void leaf_index_tail(const OteView& view, const uint8_t* codes, size_t n_obs, si
 /// one-hot and CTR codes follow (see encode_categorical). rows is the row-major block of
 /// `n_obs` input observations, cat_hashes the observations x n_categorical signed 32-bit
 /// hashes of their categorical values. Each backend has one.
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes);
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes);
 
 /// The slot of every observation's key in table q: slot[i] for the observations i of a block
 /// of `n_obs` observations, where hash[i] is observation i's hash of the table's projection.
@@ -244,8 +245,8 @@ void leaf_index(const OteView& view, const uint8_t* codes, size_t n_obs, const B
 namespace avx2 {
 
 /// AVX2 versions of the scalar block kernels; bit-identical results.
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes);
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes);
 void accumulate(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins);
 void leaf_index(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, uint8_t* out);
 
@@ -260,8 +261,8 @@ namespace avx512 {
 
 /// AVX-512 versions of the scalar block kernels (F + BW + VL); bit-identical
 /// results.
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes);
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes);
 void accumulate(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins);
 void leaf_index(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, uint8_t* out);
 
@@ -271,8 +272,8 @@ namespace avx512_vbmi {
 
 /// The AVX-512 kernels with VBMI and VNNI for the int8 path and the CTR codes;
 /// bit-identical results.
-void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, const BlockScratch& scratch,
-            uint8_t* codes);
+void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+            const BlockScratch& scratch, uint8_t* codes);
 void accumulate(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, double* margins);
 void leaf_index(const OteView& view, const uint8_t* codes, size_t n_obs, const BlockScratch& scratch, uint8_t* out);
 
