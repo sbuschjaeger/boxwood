@@ -11,7 +11,7 @@
 #include <string>
 #include <utility>
 
-#include "json.hpp"
+#include "io/json.hpp"
 #include "kernel_tables.hpp"
 
 namespace boxwood {

@@ -17,8 +17,7 @@
 
 #include <cstring>
 
-#include "kernels.hpp"
-#include "simd.hpp"
+#include "kernels/kernels.hpp"
 
 namespace boxwood {
 namespace avx2 {

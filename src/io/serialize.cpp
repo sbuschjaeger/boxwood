@@ -11,7 +11,7 @@
 #include <cstring>
 #include <numeric>
 
-#include "kernels.hpp"  // kInt8TreeBlock
+#include "kernels/kernels.hpp"  // kInt8TreeBlock
 
 namespace boxwood {
 

@@ -15,11 +15,10 @@
 #include <thread>
 #include <vector>
 
-#include "backend.hpp"
 #include "boxwood/ensemble.hpp"
 #include "cityhash.hpp"
-#include "json.hpp"
-#include "prune.hpp"
+#include "fit/prune.hpp"
+#include "io/json.hpp"
 
 static int g_failures = 0;
 

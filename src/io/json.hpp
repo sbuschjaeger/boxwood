@@ -6,8 +6,6 @@
 #include <string_view>
 #include <vector>
 
-#include "boxwood/error.hpp"
-
 namespace boxwood {
 
 /// A JSON value: null, bool, number (double), string, array or object.

@@ -1,4 +1,4 @@
-#include "prune.hpp"
+#include "fit/prune.hpp"
 
 #include <algorithm>
 #include <bit>

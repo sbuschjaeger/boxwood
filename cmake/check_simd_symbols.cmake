@@ -1,10 +1,10 @@
 # Fails if an object file of a SIMD backend defines a weak function (nm type
 # W): an inline or template function compiled with that file's SIMD flags,
-# which the linker may pick for the whole program (see src/simd.hpp).
+# which the linker may pick for the whole program (see src/kernels/kernels.hpp).
 # Usage: cmake -DNM=<nm> -DOBJECTS=<objects, ;-separated> -P check_simd_symbols.cmake
 set(found "")
 foreach(obj IN LISTS OBJECTS)
-  if(NOT obj MATCHES "kernels_avx")
+  if(NOT obj MATCHES "kernels/avx")
     continue()
   endif()
   execute_process(COMMAND "${NM}" -C "${obj}" OUTPUT_VARIABLE symbols RESULT_VARIABLE result)

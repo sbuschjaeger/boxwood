@@ -14,15 +14,23 @@
 
 namespace boxwood {
 
-struct OTEView;     // defined in src/kernels.hpp
+struct OTEView;     // defined in src/kernels/kernels.hpp
 struct KernelTables;  // defined in src/kernel_tables.hpp
 struct WorkspaceBuffers;  // defined in src/ensemble.cpp
 class ThreadPool;         // defined in src/thread_pool.hpp
-struct Backend;     // defined in src/backend.hpp
-struct FitData;     // defined in src/fit.hpp
-struct AdamState;   // defined in src/fit.hpp
+struct Backend;     // defined in src/kernels/backend.hpp
+struct FitData;     // defined in src/fit/optimize.hpp
+struct AdamState;   // defined in src/fit/optimize.hpp
 
 enum class Task : uint8_t { Regression = 0, Binary = 1, Multiclass = 2 };
+
+// float and double follow one rule throughout boxwood: what is compared or
+// stored is float32, what is summed or fitted is float64. CatBoost compares the
+// features with its borders in float32 and stores float32 leaves, so the
+// features, borders and leaves are float32 (in double, a value at a border could
+// fall into another leaf than in CatBoost). Margins add up thousands of leaf
+// values and the fit needs the precision, so margins, targets, weights, the
+// bias and all fit arithmetic are float64.
 
 /// How the leaf values are stored: float32, or int8 codes with one float32
 /// step per tree (the value of a leaf is q * step; see set_leaf_type).

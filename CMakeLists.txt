@@ -9,10 +9,10 @@ option(BOXWOOD_TESTS "Build the C++ tests" ON)
 # time), AArch64 always has NEON. backend.cpp lists only the compiled ones.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(BOXWOOD_SIMD x86)
-  set(BOXWOOD_SIMD_SOURCES src/kernels_avx2.cpp src/kernels_avx512.cpp src/kernels_avx512_vbmi.cpp)
+  set(BOXWOOD_SIMD_SOURCES src/kernels/avx2.cpp src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set(BOXWOOD_SIMD neon)
-  set(BOXWOOD_SIMD_SOURCES src/kernels_neon.cpp)
+  set(BOXWOOD_SIMD_SOURCES src/kernels/neon.cpp)
 else()
   set(BOXWOOD_SIMD none)
   set(BOXWOOD_SIMD_SOURCES)
@@ -20,42 +20,42 @@ endif()
 
 add_library(boxwood STATIC
   src/cityhash.cpp
-  src/json.cpp
-  src/backend.cpp
-  src/kernels_scalar.cpp
-  ${BOXWOOD_SIMD_SOURCES}
-  src/categorical.cpp
-  src/fit.cpp
-  src/prune.cpp
+  src/ensemble.cpp
   src/kernel_tables.cpp
   src/thread_pool.cpp
-  src/ensemble.cpp
-  src/ensemble_fit.cpp
-  src/import_catboost.cpp
-  src/serialize.cpp)
+  src/kernels/backend.cpp
+  src/kernels/scalar.cpp
+  src/kernels/categorical.cpp
+  ${BOXWOOD_SIMD_SOURCES}
+  src/io/json.cpp
+  src/io/import_catboost.cpp
+  src/io/serialize.cpp
+  src/fit/optimize.cpp
+  src/fit/prune.cpp
+  src/fit/ensemble_fit.cpp)
 target_compile_features(boxwood PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(boxwood PUBLIC Threads::Threads)
 set_target_properties(boxwood PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(boxwood PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-set_source_files_properties(src/backend.cpp PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
+set_source_files_properties(src/kernels/backend.cpp PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
 # The SIMD backends are the only files compiled with SIMD flags; they are
 # selected at run time by the CPU check in backend.cpp. -ffp-contract=off
 # keeps the int8 leaf multiply and the block add two separate operations, so
 # every backend gives the same bits (MSVC's default /fp:precise does not
 # contract).
 if(MSVC)
-  set_source_files_properties(src/kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-  set_source_files_properties(src/kernels_avx512.cpp src/kernels_avx512_vbmi.cpp
+  set_source_files_properties(src/kernels/avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp
     PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
 else()
-  set_source_files_properties(src/kernels_scalar.cpp src/kernels_neon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-  set_source_files_properties(src/kernels_avx2.cpp PROPERTIES
+  set_source_files_properties(src/kernels/scalar.cpp src/kernels/neon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/kernels/avx2.cpp PROPERTIES
     COMPILE_OPTIONS "-mavx2;-mfma;-ffp-contract=off")
-  set_source_files_properties(src/kernels_avx512.cpp PROPERTIES
+  set_source_files_properties(src/kernels/avx512.cpp PROPERTIES
     COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx2;-mfma;-ffp-contract=off")
-  set_source_files_properties(src/kernels_avx512_vbmi.cpp PROPERTIES
+  set_source_files_properties(src/kernels/avx512_vbmi.cpp PROPERTIES
     COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-ffp-contract=off")
 endif()
 if(MSVC)

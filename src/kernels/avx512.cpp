@@ -1,7 +1,7 @@
 // The AVX-512 backends. This is the only file that may use AVX-512 intrinsics.
 // It is compiled twice: as the avx512 backend with -mavx512f -mavx512bw
 // -mavx512vl -mavx2 -mfma (/arch:AVX512 on MSVC), and, included by
-// kernels_avx512_vbmi.cpp with BOXWOOD_AVX512_VBMI = 1, as the avx512_vbmi
+// avx512_vbmi.cpp with BOXWOOD_AVX512_VBMI = 1, as the avx512_vbmi
 // backend, which also needs VBMI and VNNI. Every function gives bit-identical
 // results to the scalar reference: the same search tree for the binning, and
 // the leaf values added to the float64 margins by the rule of
@@ -19,8 +19,7 @@
 
 #include <cstring>
 
-#include "kernels.hpp"
-#include "simd.hpp"
+#include "kernels/kernels.hpp"
 
 #ifndef BOXWOOD_AVX512_VBMI
 #define BOXWOOD_AVX512_VBMI 0

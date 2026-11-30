@@ -10,7 +10,7 @@
 #include <tuple>
 
 #include "boxwood/ensemble.hpp"
-#include "kernels.hpp"
+#include "kernels/kernels.hpp"
 
 namespace boxwood {
 

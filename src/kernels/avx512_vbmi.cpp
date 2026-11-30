@@ -3,4 +3,4 @@
 // avx512 flags plus -mavx512vbmi -mavx512vnni.
 
 #define BOXWOOD_AVX512_VBMI 1
-#include "kernels_avx512.cpp"
+#include "kernels/avx512.cpp"

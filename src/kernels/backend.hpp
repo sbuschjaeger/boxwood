@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
-#include "kernels.hpp"
+#include "kernels/kernels.hpp"
 
 namespace boxwood {
 

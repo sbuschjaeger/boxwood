@@ -1,7 +1,7 @@
 // Categorical encoding shared by all backends: one-hot codes, projection hashes
 // and CTR table lookups. No checks and no exceptions in this code.
 
-#include "kernels.hpp"
+#include "kernels/kernels.hpp"
 
 #include <algorithm>
 

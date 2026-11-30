@@ -1,5 +1,8 @@
 #pragma once
 
+// The data of a leaf refit (FitData, in float64 and fit units), the losses, one
+// pass over the observations, and run_strategy, the entry point of the fit.
+
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -156,15 +159,16 @@ auto with_loss(Task task, Fn fn) -> decltype(fn(Squared{})) {
   return decltype(fn(Squared{})){};
 }
 
-/// Runs `optimizer` (with `learning_rate`, 0 = its default) on the fit `d`
-/// until its stop rule ends it; theta starts at the start parameters and holds
-/// the result. Adam starts from `adam` (fresh when its moments are empty) and
-/// leaves its new state there; the other optimizers do not touch it.
-FitReport run_optimizer(Task task, OptimizerKind optimizer, double learning_rate, const FitData& d,
-                        std::vector<double>& theta, AdamState& adam);
-
-/// The holdout's mean weighted loss (no penalty) at `theta`. Needs a holdout
-/// (d.hold.n > 0); the caller checks.
-double holdout_loss_at(Task task, const FitData& d, std::span<const double> theta);
+/// Runs the strategy of `options` around runs of its optimizer, which read
+/// lambda and the stop rule from `d` (set here before each run) and Adam's
+/// state from `st`. `theta` starts at the anchor (the leaves before the call)
+/// and every run warm-starts from the previous one; the anchor stays the same
+/// for all lambdas.
+/// On return `theta` holds the parameters to write back and `fit_lambda` the λ
+/// of the best run (what `update` uses later). With a holdout a run improves
+/// only with a strictly lower holdout loss; if no run beats the start, the
+/// report says `no_gain` and `theta` stays at the start parameters.
+FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta,
+                       double& fit_lambda, AdamState& st);
 
 }  // namespace boxwood

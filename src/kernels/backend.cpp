@@ -1,7 +1,7 @@
 // The backend table and the run-time CPU check. The CPU check is the only
 // compiler-specific code outside the SIMD backend files.
 
-#include "backend.hpp"
+#include "kernels/backend.hpp"
 
 #include <string>
 #include <vector>

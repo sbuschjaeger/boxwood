@@ -6,10 +6,10 @@
 #include <thread>
 #include <type_traits>
 
-#include "backend.hpp"
 #include "cityhash.hpp"
 #include "kernel_tables.hpp"
-#include "kernels.hpp"
+#include "kernels/backend.hpp"
+#include "kernels/kernels.hpp"
 #include "thread_pool.hpp"
 
 namespace boxwood {

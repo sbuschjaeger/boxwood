@@ -1,11 +1,26 @@
 #pragma once
 
+// The interface of the prediction kernels. The SIMD backend files (avx2.cpp,
+// avx512.cpp, neon.cpp) must not call inline or template functions with
+// external linkage (std::vector, std::min, ...): the compiler may emit such a
+// function compiled with the file's SIMD flags, the linker keeps one copy of it
+// for the whole program, and that copy can then run on a CPU without those
+// instructions. So the kernels see only raw pointers (OTEView, BlockScratch),
+// and their helpers have internal linkage. A ctest checks the object files.
+
 #include <cstddef>
 #include <cstdint>
 
 #include "boxwood/ensemble.hpp"  // LeafType
 
 namespace boxwood {
+
+namespace {
+
+/// std::min for the SIMD files (internal linkage, see above).
+constexpr uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+}  // namespace
 
 /// First slot to probe for `key` in a table of mask + 1 slots. The keys are
 /// CatBoost hashes, but their low bits can be weak (the hash multiplies), so
@@ -184,7 +199,7 @@ void leaf_index_tail(const OTEView& v, const uint8_t* codes, size_t n_obs, size_
 /// The codes of every split feature for a block of `n_obs` observations, feature-major:
 /// codes[f * n_obs + i]. The code of a numeric split feature is the number of its borders b
 /// with x > b (float32 compare); NaN gets border_count if nan_high else 0. The borders are
-/// searched as a complete binary search tree (border_heap, see kernels_scalar.cpp). The
+/// searched as a complete binary search tree (border_heap, see scalar.cpp). The
 /// one-hot and CTR codes follow (see encode_categorical). X is the row-major block of
 /// `n_obs` input observations, cat_hashes the observations x n_categorical signed 32-bit
 /// hashes of their categorical values. Each backend has one.

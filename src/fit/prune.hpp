@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "boxwood/ensemble.hpp"
-#include "fit.hpp"
+#include "fit/optimize.hpp"
 
 namespace boxwood {
 

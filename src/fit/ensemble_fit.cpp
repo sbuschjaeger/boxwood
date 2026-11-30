@@ -1,18 +1,17 @@
-// The entry points of the leaf refit: input checks and the fixed data of a fit,
-// the strategies for lambda, pruning to a split budget, and the online update.
+// The ensemble's side of the leaf refit: input checks and the fixed data of a
+// fit, writing the result back, pruning to a budget, and the online update. The
+// optimizers and the strategies for lambda are in optimize.cpp.
 
 #include "boxwood/ensemble.hpp"
 
 #include <cmath>
-#include <cstdio>
-#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
 
-#include "fit.hpp"
+#include "fit/optimize.hpp"
+#include "fit/prune.hpp"
 #include "kernel_tables.hpp"
-#include "prune.hpp"
 
 namespace boxwood {
 
@@ -95,97 +94,6 @@ void ObliviousTreeEnsemble::write_back(const FitData& d, const std::vector<doubl
   for (uint32_t k = 0; k < K_; ++k) bias_[k] = theta[d.total + k] * d.sigma;
   store_leaves(std::move(w));
 }
-
-namespace {
-
-/// The path stops after this many lambdas in a row without a better holdout loss.
-constexpr int kPathPatience = 2;
-
-/// Runs the strategy of `options` around runs of its optimizer, which read
-/// lambda and the stop rule from `d` (set here before each run) and Adam's
-/// state from `st`. `theta` starts at the anchor (the leaves before the call)
-/// and every run warm-starts from the previous one; the anchor stays the same
-/// for all lambdas.
-/// On return `theta` holds the parameters to write back and `fit_lambda` the λ
-/// of the best run (what `update` uses later). With a holdout a run improves
-/// only with a strictly lower holdout loss; if no run beats the start, the
-/// report says `no_gain` and `theta` stays at the start parameters.
-FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta,
-                       double& fit_lambda, AdamState& st) {
-  const bool has_hold = d.hold.n > 0;
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  const double hold_start = has_hold ? holdout_loss_at(task, d, theta) : nan;
-  const std::vector<double> theta_start(theta);
-
-  StopRule stop = options.stop;
-  std::vector<double> lambdas;
-  switch (options.strategy) {
-    case Strategy::Fixed:
-      lambdas = {options.lambda};
-      break;
-    case Strategy::Path:
-      BW_CHECK(has_hold, "the path strategy needs a holdout");
-      stop.use_holdout = false;  // the path compares the runs itself, on the holdout
-      lambdas = {1e2, 1e1, 1.0, 1e-1, 1e-2, 1e-3, 1e-4};
-      break;
-    case Strategy::EarlyStop:
-      BW_CHECK(has_hold, "the early_stop strategy needs a holdout");
-      stop.use_holdout = true;
-      lambdas = {options.lambda};
-      break;
-  }
-
-  FitReport rep{};
-  rep.holdout_loss_start = hold_start;
-  std::vector<double> best_theta;
-  FitReport best{};
-  double best_hold = std::numeric_limits<double>::infinity();
-  int no_improve = 0;
-  for (size_t i = 0; i < lambdas.size(); ++i) {
-    const double lam = lambdas[i];
-    d.lambda = lam;
-    d.stop = stop;
-    const FitReport r = run_optimizer(task, options.optimizer, options.learning_rate, d, theta, st);
-    const double hold = has_hold ? holdout_loss_at(task, d, theta) : nan;
-    if (i == 0) rep.objective_start = r.objective_start;  // the first run starts at the anchor
-    rep.path.push_back(PathStep{lam, r.objective, hold, r.iterations});
-    if (options.verbose) {
-      std::fprintf(stderr, "boxwood fit: lambda %.0e, objective %.6g, holdout loss %.6g, %d iterations\n", lam,
-                   r.objective, hold, r.iterations);
-    }
-    if (!has_hold || hold < best_hold) {
-      best_hold = hold;
-      best_theta = theta;
-      best = r;
-      best.holdout_loss = hold;
-      fit_lambda = lam;
-      no_improve = 0;
-    } else {
-      ++no_improve;
-      if (options.strategy == Strategy::Path && no_improve >= kPathPatience) break;
-    }
-  }
-
-  if (has_hold && !(best_hold < hold_start)) {
-    rep.no_gain = true;
-    theta = theta_start;
-    rep.objective = rep.objective_start;  // J at the start theta: the penalty is 0 there
-    rep.holdout_loss = hold_start;
-    rep.iterations = 0;
-    rep.converged = true;
-    rep.lambda = nan;
-  } else {
-    theta = best_theta;
-    rep.objective = best.objective;
-    rep.holdout_loss = best_hold;
-    rep.iterations = best.iterations;
-    rep.converged = best.converged;
-    rep.lambda = fit_lambda;
-  }
-  return rep;
-}
-
-}  // namespace
 
 uint64_t ObliviousTreeEnsemble::tree_bytes(uint32_t k) const {
   const bool q = leaf_type_ == LeafType::Int8;
