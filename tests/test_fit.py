@@ -443,7 +443,7 @@ def test_verbose_prints_one_line_per_run(trained, capfd):
     assert all(line.startswith("boxwood fit: lambda ") for line in lines)
 
 
-def test_path_warm_start_reaches_cold_optimum(trained):
+def test_path_step_matches_a_fixed_fit(trained):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)

@@ -70,7 +70,7 @@ struct Budget {
 /// window of a stream. Choosing lambda, comparing runs on a holdout and keeping the best is the caller's part.
 ///
 /// The objective is J = mean weighted loss + (lambda / 2) * ||w - a||^2 over the leaf values w, with the anchor a
-/// (the leaf values before the call, or those of another ensemble) and the bias unpenalized. It is computed in
+/// (the leaf values before the call) and the bias unpenalized. It is computed in
 /// float64 with the targets, leaves and bias divided by sigma; the result is stored as the ensemble's leaf type.
 /// The features of a batch are read once per call, to compute the leaf index of every observation in every tree
 /// (n x n_trees bytes), so a batch may point into memory-mapped files.
@@ -82,14 +82,12 @@ class RefinableEnsemble : public ObliviousTreeEnsemble {
   /// Minimizes J on `data` with `optimizer` from the current leaves until `stop` ends it, and stores the result.
   /// With observations in `holdout`, the result reports the holdout loss before and after, and `stop.use_holdout`
   /// keeps the step with the lowest one. `sigma` (regression only) is the scale of the targets: without one, the
-  /// weighted standard deviation of y, 1 for classification; the scale used is kept for `update`. `anchor` is an
-  /// ensemble with the same trees whose leaves are the anchor (null: this one's leaves before the call).
+  /// weighted standard deviation of y, 1 for classification; the scale used is kept for `update`.
   /// Throws Error if y is not n * K values, weight is not n values, a weight is negative or their sum is 0, lambda
   /// < 0, a learning rate is not positive, `stop.use_holdout` has no holdout observations, sigma is not positive or
-  /// is given for classification, the anchor's trees differ, or a feature shape is wrong (as in predict_margin).
-  FitResult fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda,
-                const StopRule& stop = {}, std::optional<double> sigma = std::nullopt,
-                const ObliviousTreeEnsemble* anchor = nullptr);
+  /// is given for classification, or a feature shape is wrong (as in predict_margin).
+  FitResult fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda, const StopRule& stop = {},
+                std::optional<double> sigma = std::nullopt);
 
   /// Exactly `steps` steps of `optimizer` on J over `data`, anchored at the leaves before the call: the call for
   /// data that arrives over time or is too large for one fit, one call per batch. Adam continues from its state.
@@ -113,10 +111,10 @@ class RefinableEnsemble : public ObliviousTreeEnsemble {
   std::optional<double> sigma() const { return sigma_; }
 
  private:
-  /// Checks the inputs and builds the data of a fit: sigma, the anchor and the observations of `data` and
-  /// `holdout` in fit units.
+  /// Checks the inputs and builds the data of a fit: sigma, the anchor (the current leaves) and the observations
+  /// of `data` and `holdout` in fit units.
   FitData fit_data(const Batch& data, const Batch& holdout, double lambda, const StopRule& stop,
-                   std::optional<double> sigma, const ObliviousTreeEnsemble& anchor) const;
+                   std::optional<double> sigma) const;
   /// Runs the optimizer from the current leaves, writes the result back and fills the result.
   FitResult minimize_and_store(const FitData& d, Optimizer& optimizer);
   /// Cuts every tree to its kept level (see prune). `u` and `bias` are in fit units, laid out as in

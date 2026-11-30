@@ -1,19 +1,26 @@
 """The user-facing ensemble class around the native core ``boxwood._boxwood``."""
 
 import copy
+import math
+import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from boxwood import _boxwood, strategies
+from boxwood import _boxwood
 
 OPTIMIZERS = {
     "tree_newton": _boxwood.TreeNewton,
     "gradient_descent": _boxwood.GradientDescent,
     "adam": _boxwood.Adam,
 }
+STRATEGIES = ("path", "early_stop", "fixed")
+# The lambdas of the path, from strong to weak; it stops after PATH_PATIENCE lambdas in a row without a lower
+# holdout loss.
+PATH_LAMBDAS = (1e2, 1e1, 1.0, 1e-1, 1e-2, 1e-3, 1e-4)
+PATH_PATIENCE = 2
 
 
 def category_strings(values) -> list[str]:
@@ -363,32 +370,56 @@ class ObliviousTreeEnsemble:
         """
         if (X_holdout is None) != (y_holdout is None):
             raise ValueError("give both X_holdout and y_holdout, or neither")
-        if strategy not in strategies.STRATEGIES:
-            raise ValueError(f"unknown strategy {strategy!r}; use {', '.join(strategies.STRATEGIES)}")
-        if strategy in strategies.NEEDS_HOLDOUT and X_holdout is None:
+        if strategy not in STRATEGIES:
+            raise ValueError(f"unknown strategy {strategy!r}; use {', '.join(STRATEGIES)}")
+        if strategy != "fixed" and X_holdout is None:
             raise ValueError(f"the {strategy} strategy needs a holdout")
 
     def _refit(self, train, X_holdout, y_holdout, holdout_weight, strategy, lam, optimizer, max_iter, tol,
                patience, sigma, verbose) -> dict:
-        """Run ``strategy`` on the native ensemble and keep its result; returns the report."""
+        """Run the fits of ``strategy`` and keep the best; returns the report.
+
+        Every fit is one call of the core for one lambda, from the current ensemble and anchored at it, with a
+        fresh copy of ``optimizer``. ``"path"`` runs ``PATH_LAMBDAS`` and stops after ``PATH_PATIENCE`` lambdas in
+        a row without a lower holdout loss; ``"early_stop"`` runs ``lam`` keeping the best step by holdout loss;
+        ``"fixed"`` runs ``lam``. With a holdout a fit is better only with a strictly lower holdout loss than the
+        best so far, and if no fit beats the holdout loss of the start, the ensemble stays as it is (no gain).
+        """
         hold = self._data(X_holdout, y_holdout, holdout_weight)
+        has_holdout = X_holdout is not None
+        lambdas = PATH_LAMBDAS if strategy == "path" else (lam,)
+        best = first = None
+        best_hold, no_improve, steps = math.inf, 0, []
+        for lam_i in lambdas:
+            model, opt = copy.copy(self._inner), self._optimizer(optimizer, None)
+            r = model.fit(*train, *hold, opt, lam_i, max_iter, tol, strategy == "early_stop", patience, sigma)
+            first = first or r
+            hold_loss = r["holdout_loss"]
+            steps.append({"lambda": lam_i, "objective": r["objective"], "holdout_loss": hold_loss,
+                          "iterations": r["iterations"]})
+            if verbose:
+                print(f"boxwood fit: lambda {lam_i:.0e}, objective {r['objective']:.6g}, holdout loss "
+                      f"{hold_loss:.6g}, {r['iterations']} iterations", file=sys.stderr)
+            if best is None or not has_holdout or hold_loss < best_hold:
+                best, best_hold, no_improve = (model, opt, r, lam_i), hold_loss, 0
+            else:
+                no_improve += 1
+                if no_improve >= PATH_PATIENCE:
+                    break
 
-        def fit_once(model, lam_i, use_holdout, anchor):
-            return model.fit(*train, *hold, optimizer, lam_i, max_iter, tol, use_holdout, patience, sigma, anchor)
-
-        # The runs of a strategy start from the result of the previous one: with int8 leaves they run on float32
-        # leaves (int8 values are exact in float32) and the result is quantized once, at the end.
-        model = self._inner
-        int8 = model.info()["leaf_type"] == "int8"
-        if int8:
-            model = copy.copy(model)
-            model.set_leaf_type("float32")
-        model, report, self.lambda_ = strategies.run(strategy, lam, model, fit_once, X_holdout is not None, verbose)
-        if int8:
-            model.set_leaf_type("int8")
-        self._inner, self.optimizer_, self.sigma_ = model, optimizer, report.pop("sigma")
-        report["splits_used"] = model.info()["n_splits"]
-        report["trees_removed"] = 0
+        hold_start = first["holdout_loss_start"]
+        report = {"objective_start": first["objective_start"], "holdout_loss_start": hold_start, "path": steps,
+                  "no_gain": has_holdout and not best_hold < hold_start, "trees_removed": 0}
+        model, opt, r, self.lambda_ = best
+        self.optimizer_, self.sigma_ = opt, r["sigma"]
+        if report["no_gain"]:  # the start: J there is the start objective (the penalty is 0)
+            report.update({"objective": first["objective_start"], "holdout_loss": hold_start, "iterations": 0,
+                           "converged": True, "lambda": math.nan})
+        else:
+            self._inner = model
+            report.update({"objective": r["objective"], "holdout_loss": best_hold, "iterations": r["iterations"],
+                           "converged": r["converged"], "lambda": self.lambda_})
+        report["splits_used"] = self._inner.info()["n_splits"]
         return report
 
     def fit(self, X, y, X_holdout=None, y_holdout=None, *, strategy: str = "path", lam: float | None = None,
@@ -404,8 +435,8 @@ class ObliviousTreeEnsemble:
         can be a ``numpy.memmap`` (an all-numeric float32 C-order array is read in place, without a copy). For
         data that arrives over time, or does not fit even so, use :meth:`update` batch by batch.
 
-        The strategy chooses the strength (see ``boxwood.strategies``): ``"path"`` runs the warm-started path
-        ``lam = 1e2, 1e1, ..., 1e-4``, keeps the best run on the holdout and stops after two lambdas without
+        The strategy chooses the strength: ``"path"`` fits ``lam = 1e2, 1e1, ..., 1e-4`` (``PATH_LAMBDAS``),
+        each from the current ensemble, keeps the best fit on the holdout and stops after two lambdas without
         improvement; ``"early_stop"`` runs once with ``lam`` and keeps the best step by holdout loss; ``"fixed"``
         runs once with ``lam``. With a holdout, a run that is not strictly better than the start keeps the start
         untouched (``no_gain``).

@@ -27,8 +27,8 @@ J(w, b) = \frac{1}{\sum_i s_i} \sum_{i=1}^{n} s_i\, \ell\big(y_i, F(x_i)\big) + 
 ## Choosing \(\lambda\) on a holdout
 
 The right strength depends on how much data there is and how noisy it is. The `path` strategy fits a
-sequence \(\lambda = 10^2, 10^1, \dots, 10^{-4}\); each fit starts from the previous solution (warm start), so
-the whole path costs little more than the last fit. The run with the lowest holdout loss is kept; the path stops
+sequence \(\lambda = 10^2, 10^1, \dots, 10^{-4}\); each fit starts from the ensemble before the path and is
+anchored at it, so the fits are independent of each other. The run with the lowest holdout loss is kept; the path stops
 after two values without improvement. `early_stop` runs one small \(\lambda\) and keeps the iterate with the
 best holdout loss (early stopping acts as the regulariser). `fixed` uses the given \(\lambda\).
 
@@ -36,9 +36,8 @@ With a holdout every strategy also compares with the start: if no run is strictl
 model is left untouched (`no_gain`).
 
 The C++ core fits one \(\lambda\) per call (`RefinableEnsemble::fit`); the strategies are Python
-(`boxwood/strategies.py`): they call the core once per \(\lambda\), anchored at the leaves before the strategy,
-and compare the runs. A run starts from the stored leaves of the previous one; with int8 leaves the runs use
-float32 leaves and the result is quantized once, at the end.
+(`ObliviousTreeEnsemble.fit`): they call the core once per \(\lambda\) on a copy of the ensemble and compare
+the fits.
 
 ## TreeNewton
 

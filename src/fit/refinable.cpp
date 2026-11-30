@@ -34,12 +34,11 @@ void check_optimizer(const Optimizer& optimizer) {
 RefinableEnsemble::RefinableEnsemble(ObliviousTreeEnsemble model) : ObliviousTreeEnsemble(std::move(model)) {}
 
 FitData RefinableEnsemble::fit_data(const Batch& data, const Batch& holdout, double lambda, const StopRule& stop,
-                                    std::optional<double> sigma, const ObliviousTreeEnsemble& anchor) const {
+                                    std::optional<double> sigma) const {
   BW_CHECK(lambda >= 0.0, "lambda must be >= 0");
   BW_CHECK(!stop.use_holdout || holdout.n > 0, "use_holdout needs a holdout with observations");
   BW_CHECK(!sigma || (std::isfinite(*sigma) && *sigma > 0.0), "sigma must be positive and finite");
   BW_CHECK(!sigma || *sigma == 1.0 || task_ == Task::regression, "sigma is for regression only");
-  BW_CHECK(anchor.n_outputs_ == n_outputs_ && anchor.depth_ == depth_, "the anchor must have the same trees");
   const auto check_targets = [&](const Batch& b) {
     BW_CHECK(b.y.size() == b.n * n_outputs_, "y size does not match n * n_outputs");
     BW_CHECK(b.weight.empty() || b.weight.size() == b.n, "weight size does not match n");
@@ -75,7 +74,7 @@ FitData RefinableEnsemble::fit_data(const Batch& data, const Batch& holdout, dou
   d.anchor.resize(d.total);
   for (size_t t = 0; t < T; ++t) {
     for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) {
-      d.anchor[j] = static_cast<double>(anchor.leaf_value(j, t)) / d.sigma;
+      d.anchor[j] = static_cast<double>(leaf_value(j, t)) / d.sigma;
     }
   }
 
@@ -102,14 +101,9 @@ FitData RefinableEnsemble::fit_data(const Batch& data, const Batch& holdout, dou
 }
 
 FitResult RefinableEnsemble::minimize_and_store(const FitData& d, Optimizer& optimizer) {
-  // The parameters: the current leaves, then the bias, in fit units.
-  std::vector<double> theta(d.total + n_outputs_);
-  for (size_t t = 0; t < depth_.size(); ++t) {
-    for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) {
-      theta[j] = static_cast<double>(leaf_value(j, t)) / d.sigma;
-    }
-  }
-  for (uint32_t k = 0; k < n_outputs_; ++k) theta[d.total + k] = bias_[k] / d.sigma;
+  // The parameters start at the anchor (the current leaves), then the bias, in fit units.
+  std::vector<double> theta(d.anchor);
+  for (uint32_t k = 0; k < n_outputs_; ++k) theta.push_back(bias_[k] / d.sigma);
 
   FitResult r;
   const bool has_hold = d.hold.n > 0;
@@ -131,10 +125,9 @@ FitResult RefinableEnsemble::minimize_and_store(const FitData& d, Optimizer& opt
 }
 
 FitResult RefinableEnsemble::fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda,
-                                 const StopRule& stop, std::optional<double> sigma,
-                                 const ObliviousTreeEnsemble* anchor) {
+                                 const StopRule& stop, std::optional<double> sigma) {
   check_optimizer(optimizer);
-  const FitData d = fit_data(data, holdout, lambda, stop, sigma, anchor != nullptr ? *anchor : *this);
+  const FitData d = fit_data(data, holdout, lambda, stop, sigma);
   return minimize_and_store(d, optimizer);
 }
 
@@ -144,7 +137,7 @@ FitResult RefinableEnsemble::update(const Batch& data, Optimizer& optimizer, dou
   check_optimizer(optimizer);
   // tol < 0 never counts as converged, so the run does exactly `steps` iterations.
   const StopRule stop{steps, -1.0, false, 1};
-  const FitData d = fit_data(data, Batch{}, lambda, stop, sigma ? sigma : sigma_.value_or(1.0), *this);
+  const FitData d = fit_data(data, Batch{}, lambda, stop, sigma ? sigma : sigma_.value_or(1.0));
   return minimize_and_store(d, optimizer);
 }
 
@@ -169,7 +162,7 @@ uint32_t RefinableEnsemble::prune(const Batch& data, double lambda, const Budget
   }
   // Prune in the level basis of the current leaves, on J with these leaves as
   // the anchor, and cut this ensemble to the kept levels.
-  const FitData d = fit_data(data, Batch{}, lambda, stop, sigma, *this);
+  const FitData d = fit_data(data, Batch{}, lambda, stop, sigma);
   std::vector<double> bias(n_outputs_);
   for (uint32_t k = 0; k < n_outputs_; ++k) bias[k] = bias_[k] / d.sigma;
   const PruneResult pr = prune_to_budget(task_, d, std::move(bias), cost, tree_budget);

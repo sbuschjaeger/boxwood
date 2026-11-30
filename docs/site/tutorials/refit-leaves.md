@@ -63,7 +63,7 @@ The strategy picks \(\lambda\):
 
 | strategy | what it does | needs a holdout |
 |---|---|---|
-| `"path"` | \(\lambda = 10^2, 10^1, \dots, 10^{-4}\), each run warm-started from the last; keeps the run with the best holdout loss and stops after two \(\lambda\) without improvement | yes |
+| `"path"` | \(\lambda = 10^2, 10^1, \dots, 10^{-4}\), each a fit from the imported leaves; keeps the run with the best holdout loss and stops after two \(\lambda\) without improvement | yes |
 | `"early_stop"` | one run with a small \(\lambda\) (default \(10^{-4}\)), keeps the iterate with the best holdout loss | yes |
 | `"fixed"` | one run with `lam` (default 1), no holdout | no |
 
@@ -116,7 +116,7 @@ Classification works the same way; the loss is the logistic loss (binary) or the
 holds the labels `0 .. K-1` or an `(n, K)` array of probabilities.
 
 `fit` changes the ensemble and returns it; the report is `fit_report_`. The lambda of the chosen run is kept in
-`lambda_` and used by `update`; with `no_gain`, it is the lambda of the best run. The strategies are plain Python in
-`boxwood/strategies.py`: each run of the C++ core fits one λ, the strategy compares the runs.
+`lambda_` and used by `update`; with `no_gain`, it is the lambda of the best run. The strategies are Python: each fit of the
+C++ core is for one λ, `fit` compares them.
 
 Next: [Prune to a split budget](prune.md).

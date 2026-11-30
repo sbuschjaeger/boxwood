@@ -68,19 +68,19 @@ the first.
 `#include "boxwood/refinable.hpp"`. `class RefinableEnsemble : public ObliviousTreeEnsemble` adds refinement to the
 prediction class; `RefinableEnsemble(ObliviousTreeEnsemble model)` wraps a model. Each call works for one λ and one
 σ on one batch: all of the data, a mini-batch or a window of a stream. Choosing λ (the strategies `fixed`, `path`,
-`early_stop`) is the caller's part; the Python package does it in `boxwood/strategies.py`. See
+`early_stop`) is the caller's part; the Python package does it in `ObliviousTreeEnsemble.fit`. See
 [Refitting the leaves](../explanations/leaf-fit.md).
 
-`FitResult fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda, const StopRule& stop = {}, std::optional<double> sigma = std::nullopt, const ObliviousTreeEnsemble* anchor = nullptr)`
+`FitResult fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda, const StopRule& stop = {}, std::optional<double> sigma = std::nullopt)`
 :   Minimize J on `data` from the current leaves until `stop` ends it, and store the result. An empty `holdout`
     (`n = 0`) means none; with one, the result reports the holdout loss before and after, and `stop.use_holdout`
     keeps the step with the lowest. `sigma` (regression): the scale of the targets, by default the weighted standard
-    deviation of y (1 for classification); kept for `update`. `anchor`: an ensemble with the same trees whose leaves
-    are the anchor (default: these leaves). The features are read once, to compute the leaf indices
+    deviation of y (1 for classification); kept for `update`. The anchor is the leaves before the call. The features
+    are read once, to compute the leaf indices
     (n × n_trees bytes, kept during the call), so the spans can point into memory-mapped files. Throws `Error` if
     `y` or `weight` have the wrong size, a weight is negative or all are 0, `lambda < 0`, a learning rate is not
-    positive, `use_holdout` has no holdout observations, `sigma` is not positive or given for classification, the
-    anchor's trees differ, or the features have the wrong shape (as in `predict_margin`).
+    positive, `use_holdout` has no holdout observations, `sigma` is not positive or given for classification, or the
+    features have the wrong shape (as in `predict_margin`).
 
 `FitResult update(const Batch& data, Optimizer& optimizer, double lambda, int steps, std::optional<double> sigma = std::nullopt)`
 :   Exactly `steps` steps on `data`, anchored at the current leaves: one call per batch of a stream. Adam continues

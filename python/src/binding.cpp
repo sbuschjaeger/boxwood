@@ -254,8 +254,7 @@ NB_MODULE(_boxwood, m) {
           "fit",
           [](RefinableEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, Input x_hold,
              CatColumns categorical_hold, Vec y_hold, Vec weight_hold, nb::handle optimizer, double lam, int max_iter,
-             double tol, bool use_holdout, int patience, std::optional<double> sigma,
-             const ObliviousTreeEnsemble* anchor) {
+             double tol, bool use_holdout, int patience, std::optional<double> sigma) {
             const CatSpans cat = make_cat_spans(categorical);
             const CatSpans hcat = make_cat_spans(categorical_hold);
             const Batch data = make_batch(x, cat, y, weight);
@@ -263,14 +262,13 @@ NB_MODULE(_boxwood, m) {
             const StopRule stop{max_iter, tol, use_holdout, patience};
             const FitResult r = with_optimizer(optimizer, [&](Optimizer& o) {
               nb::gil_scoped_release release;
-              return self.fit(data, hold, o, lam, stop, sigma, anchor);
+              return self.fit(data, hold, o, lam, stop, sigma);
             });
             return result_dict(r);
           },
           nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("X_hold"),
           nb::arg("categorical_hold"), nb::arg("y_hold"), nb::arg("weight_hold"), nb::arg("optimizer"), nb::arg("lam"),
-          nb::arg("max_iter"), nb::arg("tol"), nb::arg("use_holdout"), nb::arg("patience"), nb::arg("sigma").none(),
-          nb::arg("anchor").none())
+          nb::arg("max_iter"), nb::arg("tol"), nb::arg("use_holdout"), nb::arg("patience"), nb::arg("sigma").none())
       .def(
           "update",
           [](RefinableEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, nb::handle optimizer,
