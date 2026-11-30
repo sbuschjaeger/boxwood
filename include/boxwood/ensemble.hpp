@@ -17,6 +17,7 @@ namespace boxwood {
 struct OTEView;     // defined in src/kernels.hpp
 struct KernelTables;  // defined in src/kernel_tables.hpp
 struct WorkspaceBuffers;  // defined in src/ensemble.cpp
+class ThreadPool;         // defined in src/thread_pool.hpp
 struct Backend;     // defined in src/backend.hpp
 struct FitData;     // defined in src/fit.hpp
 struct AdamState;   // defined in src/fit.hpp
@@ -316,8 +317,11 @@ class ObliviousTreeEnsemble {
 
   /// Use `n` threads for predict_margin, predict and leaf_index (1 by
   /// default; 0 = one per hardware thread). Each thread takes a range of
-  /// 256-observation blocks; small inputs use fewer threads. The choice is not
-  /// serialized.
+  /// 256-observation blocks; small inputs use fewer threads. n > 1 starts n - 1
+  /// worker threads that wait between calls (the calling thread is the n-th),
+  /// so a call starts no thread; copies of the ensemble share them until
+  /// set_threads is called on one. A call that finds them busy with another
+  /// call runs on its calling thread alone. The choice is not serialized.
   void set_threads(unsigned n);
 
   /// Change how the leaf values are stored. Float32 -> Int8 quantizes the
@@ -466,6 +470,7 @@ class ObliviousTreeEnsemble {
   // Derived, not serialized: the chosen backend; null = best_backend().
   const Backend* backend_ = nullptr;
   unsigned threads_ = 1;  // not serialized; see set_threads
+  std::shared_ptr<ThreadPool> pool_;  // threads_ - 1 workers; null for one thread
 };
 
 }  // namespace boxwood

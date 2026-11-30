@@ -12,6 +12,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "backend.hpp"
@@ -21,6 +22,8 @@
 #include "prune.hpp"
 
 static int g_failures = 0;
+
+size_t allocation_count();  // count_allocations.cpp
 
 #define CHECK(cond)                                                        \
   do {                                                                   \
@@ -676,6 +679,50 @@ static void test_threads() {
   }
 }
 
+// The pool's threads: calls on several threads allocate nothing, two threads
+// calling the same ensemble at once (one finds the pool busy and runs alone)
+// both get the one-thread results, and a copy with its own thread count does too.
+static void test_thread_pool() {
+  std::mt19937 rng(78);
+  auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(random_numeric_model(3, 40, 8, rng));
+  const size_t n = 20000;  // 79 blocks: several threads
+  std::vector<float> X(n * 4);
+  for (float& x : X) x = random_x(rng);
+  const boxwood::Batch B{std::span<const float>(X), n};
+  std::vector<double> m1(n * 3);
+  e.predict_margin(B, m1);
+
+  e.set_threads(4);
+  boxwood::Workspace ws = e.make_workspace();
+  std::vector<double> m(n * 3);
+  e.predict_margin(B, m, ws);
+  CHECK(m == m1);
+  const size_t before = allocation_count();
+  e.predict_margin(B, m, ws);
+  CHECK(allocation_count() == before);
+  CHECK(m == m1);
+
+  std::vector<double> ma(n * 3), mb(n * 3);
+  {
+    std::jthread a([&] {
+      for (int r = 0; r < 20; ++r) e.predict_margin(B, ma);
+    });
+    std::jthread b([&] {
+      for (int r = 0; r < 20; ++r) e.predict_margin(B, mb);
+    });
+  }
+  CHECK(ma == m1);
+  CHECK(mb == m1);
+
+  auto copy = e;
+  copy.set_threads(2);
+  std::vector<double> mc(n * 3);
+  copy.predict_margin(B, mc);
+  e.predict_margin(B, m);
+  CHECK(mc == m1);
+  CHECK(m == m1);
+}
+
 // A single-tree model with 8 numeric features (one border 0 each) whose tree
 // splits on feature l at level l: the observation with x_l = 1 / -1 sets / clears bit
 // l of the leaf index, so a crafted observation hits any of the 256 leaves.
@@ -1016,8 +1063,6 @@ static void test_choose_levels() {
 
 // ----------------------------------------------------------- allocation tests
 
-size_t allocation_count();  // count_allocations.cpp
-
 // predict_margin, predict and leaf_index allocate nothing with a workspace from
 // make_workspace, and nothing after the first call with the thread's workspace:
 // on every backend, with float32 and int8 leaves, numeric, one-hot and CTR
@@ -1090,6 +1135,7 @@ int main() {
   test_binning_255();
   test_backends();
   test_threads();
+  test_thread_pool();
   test_int8_quantization();
   test_serialization();
   test_categorical_serialization();

@@ -10,6 +10,7 @@
 #include "cityhash.hpp"
 #include "kernel_tables.hpp"
 #include "kernels.hpp"
+#include "thread_pool.hpp"
 
 namespace boxwood {
 
@@ -270,10 +271,16 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& X, std::span<T> out, siz
     run(0, 0, blocks);
     return;
   }
-  std::vector<std::jthread> pool;
-  for (size_t t = 0; t < n_threads; ++t) {
-    pool.emplace_back(run, t, blocks * t / n_threads, blocks * (t + 1) / n_threads);
-  }
+  // Part t of the call runs on thread t of the pool (0 = this thread) with the
+  // buffers of thread t of the workspace.
+  struct Call {
+    const decltype(run)& part;
+    size_t blocks, n_threads;
+  } call{run, blocks, n_threads};
+  pool_->run(static_cast<unsigned>(n_threads), [](void* ctx, unsigned t) {
+    const Call& c = *static_cast<const Call*>(ctx);
+    c.part(t, c.blocks * t / c.n_threads, c.blocks * (t + 1) / c.n_threads);
+  }, &call);
 }
 
 void ObliviousTreeEnsemble::predict_margin(const Batch& X, std::span<double> out) const {
@@ -346,6 +353,7 @@ void ObliviousTreeEnsemble::set_backend(std::string_view name) {
 
 void ObliviousTreeEnsemble::set_threads(unsigned n) {
   threads_ = n != 0 ? n : std::max(1u, std::thread::hardware_concurrency());
+  pool_ = threads_ > 1 ? std::make_shared<ThreadPool>(threads_ - 1) : nullptr;
 }
 
 double ObliviousTreeEnsemble::leaf_value(size_t j, size_t tree) const {

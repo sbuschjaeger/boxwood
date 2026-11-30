@@ -28,6 +28,7 @@ add_library(boxwood STATIC
   src/fit.cpp
   src/prune.cpp
   src/kernel_tables.cpp
+  src/thread_pool.cpp
   src/ensemble.cpp
   src/ensemble_fit.cpp
   src/import_catboost.cpp
