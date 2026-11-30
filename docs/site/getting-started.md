@@ -5,21 +5,25 @@
 boxwood needs a C++20 compiler (GCC, Clang or MSVC) and Python 3.10 or newer. From the repository:
 
 ```bash
-pip install .
+python -m pip install .
 ```
 
 pip builds the C++ extension with CMake (through scikit-build-core, in `build/pip`) and installs `numpy`,
-`pandas`, `scikit-learn` and `catboost` with it. Without network access, install `scikit-build-core` and
-`nanobind` into the environment first and run `pip install --no-build-isolation .`.
+`pandas`, `scikit-learn` and `catboost` with it. On Python 3.11 and newer, the same command installs
+Zensical and its API documentation dependencies. From the repository root, run `python -m zensical serve`
+for a live preview or `python -m zensical build --clean` to generate HTML in `build/site`.
+
+To build offline with the required packages already installed, including `scikit-build-core`
+and `nanobind`, run `python -m pip install --no-build-isolation .`.
 
 ## Build for development
 
-The development build needs CMake 3.21 and Ninja, and a Python environment with the package's dependencies and its
-`dev` extra (`nanobind`, `scikit-build-core`, `pytest` and the documentation tools).
+The development build needs CMake 3.21 or newer, Ninja, and nanobind in the project's Python environment.
+The Python tests also need pytest.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install ".[dev]"
+.venv/bin/python -m pip install . "nanobind>=2.0" pytest
 cmake --preset release           # configures build/release with .venv/bin/python
 cmake --build build/release -j8
 ```

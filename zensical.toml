@@ -1,7 +1,7 @@
 [project]
 site_name = "boxwood"
 site_description = "Fast oblivious tree ensembles from CatBoost: refit, prune, update, predict"
-site_author = "boxwood contributors"
+site_author = "Sebastian Buschjäger"
 # The site sources live in docs/site.
 docs_dir = "docs/site"
 site_dir = "build/site"

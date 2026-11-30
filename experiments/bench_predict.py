@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "build" / "release" / "python"))
 import boxwood as bw  # noqa: E402
 
-N_ROWS = 50_000
-N_FEATURES = 20
-BATCHES = [1, 100, 10_000, N_ROWS]
+N_DATAPOINTS = 50_000
+N_NUMERIC_FEATURES = 20
+BATCHES = [1, 100, 10_000, N_DATAPOINTS]
 THREADS = [1, 8]
 
 # name: (depth, loss, number of categorical columns)
@@ -35,16 +35,16 @@ SCENARIOS = {
 }
 
 
-def make_data(n_cat, seed=0):
-    """Synthetic rows: N_FEATURES numeric columns, then n_cat string columns with 20 values each."""
+def make_data(n_categorical, seed=0):
+    """Synthetic rows: N_NUMERIC_FEATURES numeric columns, then n_categorical string columns with 20 values each."""
     rng = np.random.default_rng(seed)
-    num = rng.normal(size=(N_ROWS, N_FEATURES)).astype(np.float32)
-    y = num[:, 0] * 2.0 + num[:, 1] ** 2 + rng.normal(size=N_ROWS) * 0.1
-    if n_cat == 0:
+    num = rng.normal(size=(N_DATAPOINTS, N_NUMERIC_FEATURES)).astype(np.float32)
+    y = num[:, 0] * 2.0 + num[:, 1] ** 2 + rng.normal(size=N_DATAPOINTS) * 0.1
+    if n_categorical == 0:
         return num, y
-    X = pd.DataFrame(num, columns=[f"x{i}" for i in range(N_FEATURES)])
-    for c in range(n_cat):
-        codes = rng.integers(0, 20, size=N_ROWS)
+    X = pd.DataFrame(num, columns=[f"x{i}" for i in range(N_NUMERIC_FEATURES)])
+    for c in range(n_categorical):
+        codes = rng.integers(0, 20, size=N_DATAPOINTS)
         X[f"c{c}"] = [f"v{v}" for v in codes]
         y = y + (codes % 5 - 2) * 0.5
     return X, y
