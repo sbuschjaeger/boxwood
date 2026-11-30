@@ -106,14 +106,14 @@ struct PathStep {
 /// the sum of the tree depths of the ensemble after the fit and
 /// `trees_removed` the number of trees a budget removed.
 struct FitReport {
-  double objective_start;
-  double objective;
-  double holdout_loss;
-  int iterations;
-  bool converged;
-  double lambda;
-  bool no_gain;
-  double holdout_loss_start;
+  double objective_start = std::numeric_limits<double>::quiet_NaN();
+  double objective = std::numeric_limits<double>::quiet_NaN();
+  double holdout_loss = std::numeric_limits<double>::quiet_NaN();
+  int iterations = 0;
+  bool converged = false;
+  double lambda = std::numeric_limits<double>::quiet_NaN();
+  bool no_gain = false;
+  double holdout_loss_start = std::numeric_limits<double>::quiet_NaN();
   std::vector<PathStep> path;
   uint32_t splits_used = 0;
   uint32_t trees_removed = 0;
