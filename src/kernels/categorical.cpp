@@ -9,42 +9,42 @@ namespace boxwood {
 namespace scalar {
 namespace {
 
-constexpr uint64_t kMix = 0x4906BA494954CB65ULL;  // CatBoost's CalcHash multiplier
+constexpr uint64_t mix = 0x4906BA494954CB65ULL;  // CatBoost's CalcHash multiplier
 // CatBoost's step acc = M * (acc + M * v) is M * acc + M^2 * v (mod 2^64): two
 // independent multiplies, and for a 0/1 part only one.
-constexpr uint64_t kMix2 = kMix * kMix;
+constexpr uint64_t mix2 = mix * mix;
 
 /// Mixes element e of a projection into the hashes of the observations of a block:
 /// out[i] = M * in[i] + M^2 * v_i. One pass over the observations per element, so the
 /// element kind is decided once per element, not per observation.
-void mix_element(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs, uint32_t e,
+void mix_element(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs, uint32_t e,
                  const uint64_t* in, uint64_t* out) {
-  const uint32_t col = v.elem_column[e];
-  switch (v.elem_kind[e]) {
+  const uint32_t col = view.elem_column[e];
+  switch (view.elem_kind[e]) {
     case 0:  // category hash, sign-extended to 64 bits
       for (size_t i = 0; i < n_obs; ++i) {
-        const int64_t h = cat_hashes[i * v.n_categorical + col];
-        out[i] = kMix * in[i] + kMix2 * static_cast<uint64_t>(h);
+        const int64_t h = cat_hashes[i * view.n_categorical + col];
+        out[i] = mix * in[i] + mix2 * static_cast<uint64_t>(h);
       }
       break;
     // The bits of the two other kinds are data-dependent and often close to
     // a coin flip, so they are mixed in by a multiply, not a branch.
     case 1: {  // float border with the feature's NaN treatment
       // x > border is false for NaN; !(x <= border) is x > border or NaN.
-      const float border = v.elem_border[e];
-      const bool nan_high = v.elem_nan_high[e] != 0;
+      const float border = view.elem_border[e];
+      const bool nan_high = view.elem_nan_high[e] != 0;
       for (size_t i = 0; i < n_obs; ++i) {
-        const float x = X[i * v.n_numeric + col];
+        const float x = rows[i * view.n_numeric + col];
         const uint64_t bit = nan_high ? !(x <= border) : x > border;
-        out[i] = kMix * in[i] + kMix2 * bit;
+        out[i] = mix * in[i] + mix2 * bit;
       }
       break;
     }
     default: {  // category equals value
-      const int32_t value = v.elem_value[e];
+      const int32_t value = view.elem_value[e];
       for (size_t i = 0; i < n_obs; ++i) {
-        const uint64_t bit = static_cast<uint64_t>(cat_hashes[i * v.n_categorical + col] == value);
-        out[i] = kMix * in[i] + kMix2 * bit;
+        const uint64_t bit = static_cast<uint64_t>(cat_hashes[i * view.n_categorical + col] == value);
+        out[i] = mix * in[i] + mix2 * bit;
       }
       break;
     }
@@ -53,17 +53,17 @@ void mix_element(const OTEView& v, const float* X, const int32_t* cat_hashes, si
 
 }  // namespace
 
-void ctr_slots(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs, uint32_t* slot) {
-  const uint64_t* keys = v.table_slot_keys + v.table_slot_begin[q];
-  const uint32_t mask = v.table_slot_begin[q + 1] - v.table_slot_begin[q] - 1;
-  const uint64_t empty = v.table_empty_key[q];
+void ctr_slots(const OteView& view, uint32_t q, const uint64_t* hash, size_t n_obs, uint32_t* slot) {
+  const uint64_t* keys = view.table_slot_keys + view.table_slot_begin[q];
+  const uint32_t mask = view.table_slot_begin[q + 1] - view.table_slot_begin[q] - 1;
+  const uint64_t empty = view.table_empty_key[q];
   // Most keys sit in their first slot. A probe loop per observation mispredicts its
   // exit whenever the probe count varies, so the probes go in rounds without
   // a branch per observation: each round moves every observation still in `more` one slot on
   // and keeps those whose key is not there yet. The table is never full, so
   // a probe ends at the key or a free slot. The probes of the observations are
   // independent, so their cache misses overlap.
-  uint32_t more[kBlockSize];
+  uint32_t more[block_size];
   uint32_t n_more = 0;
   for (size_t i = 0; i < n_obs; ++i) {
     const uint32_t s = ctr_slot(hash[i], mask);
@@ -84,30 +84,30 @@ void ctr_slots(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs,
   }
 }
 
-void ctr_codes_tail(const OTEView& v, uint32_t q, const uint32_t* slot, size_t n_obs, size_t i0, uint8_t* codes) {
-  for (uint32_t c = v.table_ctr_begin[q]; c < v.table_ctr_begin[q + 1]; ++c) {
-    const uint32_t r = v.table_ctrs[c];
-    const uint8_t* slot_codes = v.ctr_slot_codes + v.ctr_slot_code_begin[r];
-    uint8_t* out = codes + static_cast<size_t>(v.n_numeric_features + v.n_onehot + r) * n_obs;
+void ctr_codes_tail(const OteView& view, uint32_t q, const uint32_t* slot, size_t n_obs, size_t i0, uint8_t* codes) {
+  for (uint32_t c = view.table_ctr_begin[q]; c < view.table_ctr_begin[q + 1]; ++c) {
+    const uint32_t r = view.table_ctrs[c];
+    const uint8_t* slot_codes = view.ctr_slot_codes + view.ctr_slot_code_begin[r];
+    uint8_t* out = codes + static_cast<size_t>(view.n_numeric_features + view.n_onehot + r) * n_obs;
     for (size_t i = i0; i < n_obs; ++i) out[i] = slot_codes[slot[i]];
   }
 }
 
-void ctr_lookup(const OTEView& v, uint32_t q, const uint64_t* hash, size_t n_obs, uint8_t* codes) {
-  uint32_t slot[kBlockSize];
-  ctr_slots(v, q, hash, n_obs, slot);
-  ctr_codes_tail(v, q, slot, n_obs, 0, codes);
+void ctr_lookup(const OteView& view, uint32_t q, const uint64_t* hash, size_t n_obs, uint8_t* codes) {
+  uint32_t slot[block_size];
+  ctr_slots(view, q, hash, n_obs, slot);
+  ctr_codes_tail(view, q, slot, n_obs, 0, codes);
 }
 
-void encode_categorical(const OTEView& v, const float* X, const int32_t* cat_hashes, size_t n_obs,
-                        CtrLookup lookup, const BlockScratch& s, uint8_t* codes) {
-  const uint32_t F = v.n_numeric_features;
-  for (uint32_t g = 0; g < v.n_onehot; ++g) {
-    const int32_t* b = v.onehot_values + v.onehot_value_begin[g];
-    const int32_t* e = v.onehot_values + v.onehot_value_begin[g + 1];
+void encode_categorical(const OteView& view, const float* rows, const int32_t* cat_hashes, size_t n_obs,
+                        CtrLookup lookup, const BlockScratch& scratch, uint8_t* codes) {
+  const uint32_t F = view.n_numeric_features;
+  for (uint32_t g = 0; g < view.n_onehot; ++g) {
+    const int32_t* b = view.onehot_values + view.onehot_value_begin[g];
+    const int32_t* e = view.onehot_values + view.onehot_value_begin[g + 1];
     uint8_t* out = codes + static_cast<size_t>(F + g) * n_obs;
     for (size_t i = 0; i < n_obs; ++i) {
-      const int32_t* hit = std::find(b, e, cat_hashes[i * v.n_categorical + v.onehot_column[g]]);
+      const int32_t* hit = std::find(b, e, cat_hashes[i * view.n_categorical + view.onehot_column[g]]);
       out[i] = hit != e ? static_cast<uint8_t>(hit - b + 1) : 0;
     }
   }
@@ -116,17 +116,17 @@ void encode_categorical(const OTEView& v, const float* X, const int32_t* cat_has
   // elements of the current projection (level 0: 0, the start of the hash);
   // the tables come in an order where each projection only adds the elements
   // after the prefix it shares with the one before (see table_order).
-  uint64_t* level = s.level;
-  std::fill(level, level + (size_t{v.max_projection} + 1) * n_obs, uint64_t{0});
-  for (uint32_t j = 0; j < v.n_tables; ++j) {
-    const uint32_t q = v.table_order[j];
-    const uint32_t p = v.table_projection[q];
-    const uint32_t first = v.proj_elem_begin[p];
-    const uint32_t size = v.proj_elem_begin[p + 1] - first;
-    for (uint32_t d = v.table_shared[j]; d < size; ++d) {
-      mix_element(v, X, cat_hashes, n_obs, first + d, level + d * n_obs, level + (d + 1) * n_obs);
+  uint64_t* level = scratch.level;
+  std::fill(level, level + (size_t{view.max_projection} + 1) * n_obs, uint64_t{0});
+  for (uint32_t j = 0; j < view.n_tables; ++j) {
+    const uint32_t q = view.table_order[j];
+    const uint32_t p = view.table_projection[q];
+    const uint32_t first = view.proj_elem_begin[p];
+    const uint32_t size = view.proj_elem_begin[p + 1] - first;
+    for (uint32_t d = view.table_shared[j]; d < size; ++d) {
+      mix_element(view, rows, cat_hashes, n_obs, first + d, level + d * n_obs, level + (d + 1) * n_obs);
     }
-    lookup(v, q, level + size * n_obs, n_obs, codes);
+    lookup(view, q, level + size * n_obs, n_obs, codes);
   }
 }
 

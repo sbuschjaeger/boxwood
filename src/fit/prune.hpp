@@ -28,9 +28,9 @@ using LevelCost = std::vector<std::vector<uint64_t>>;
 /// The upper concave hull of the points (cost[t][k], g_t(k)) splits into
 /// segments of decreasing slope (gain per cost); the segments of all trees are
 /// taken greedily by slope (descending, ties: lower tree index first) while
-/// their costs fit into `B`, stopping at the first segment that does not fit.
+/// their costs fit into `budget`, stopping at the first segment that does not fit.
 std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost,
-                                    uint64_t B);
+                                    uint64_t budget);
 
 /// The result of iterative hard thresholding, all in the units of the fit:
 /// the level basis of every tree and output (zeroed above the kept levels),
@@ -50,7 +50,7 @@ struct PruneResult {
 /// (eta starts at 1, halves while J increases, up to 30 times; after an
 /// accepted step try 2*eta next time). Stops after `d.stop.max_iter`
 /// iterations or when the kept levels stop changing and the relative drop of J
-/// falls below `d.stop.tol`. `bias` holds the K bias values in fit units.
+/// falls below `d.stop.tol`. `bias` holds the n_outputs bias values in fit units.
 PruneResult prune_to_budget(Task task, const FitData& d, std::vector<double> bias, const LevelCost& cost,
                             uint64_t budget);
 

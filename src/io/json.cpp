@@ -51,32 +51,32 @@ class Parser {
     Json v;
     switch (s_[i_]) {
       case '{':
-        v.type = Json::Type::Object;
+        v.type = Json::Type::object;
         object_into(v);
         return v;
       case '[':
-        v.type = Json::Type::Array;
+        v.type = Json::Type::array;
         array_into(v);
         return v;
       case '"':
-        v.type = Json::Type::String;
+        v.type = Json::Type::string;
         v.string = string_raw();
         return v;
       case 't':
         literal("true");
-        v.type = Json::Type::Bool;
+        v.type = Json::Type::boolean;
         v.bool_value = true;
         return v;
       case 'f':
         literal("false");
-        v.type = Json::Type::Bool;
+        v.type = Json::Type::boolean;
         v.bool_value = false;
         return v;
       case 'n':
         literal("null");
         return v;
       default:
-        v.type = Json::Type::Number;
+        v.type = Json::Type::number;
         v.number = number();
         return v;
     }
@@ -213,15 +213,15 @@ class Parser {
 
 size_t Json::size() const {
   switch (type) {
-    case Type::Array: return array.size();
-    case Type::Object: return object_keys.size();
-    case Type::String: return string.size();
+    case Type::array: return array.size();
+    case Type::object: return object_keys.size();
+    case Type::string: return string.size();
     default: return 0;
   }
 }
 
 const Json* Json::find(std::string_view key) const {
-  if (type != Type::Object) return nullptr;
+  if (type != Type::object) return nullptr;
   for (size_t i = 0; i < object_keys.size(); ++i) {
     if (object_keys[i] == key) return &object_values[i];
   }
@@ -235,18 +235,18 @@ const Json& Json::at(std::string_view key) const {
 }
 
 const Json& Json::operator[](size_t i) const {
-  BW_CHECK(type == Type::Array, "JSON value is not an array");
+  BW_CHECK(type == Type::array, "JSON value is not an array");
   BW_CHECK(i < array.size(), "JSON array index out of range");
   return array[i];
 }
 
 double Json::as_double() const {
-  BW_CHECK(type == Type::Number, "JSON value is not a number");
+  BW_CHECK(type == Type::number, "JSON value is not a number");
   return number;
 }
 
 const std::string& Json::as_string() const {
-  BW_CHECK(type == Type::String, "JSON value is not a string");
+  BW_CHECK(type == Type::string, "JSON value is not a string");
   return string;
 }
 

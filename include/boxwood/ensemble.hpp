@@ -14,7 +14,7 @@
 
 namespace boxwood {
 
-struct OTEView;     // defined in src/kernels/kernels.hpp
+struct OteView;     // defined in src/kernels/kernels.hpp
 struct KernelTables;  // defined in src/kernel_tables.hpp
 struct WorkspaceBuffers;  // defined in src/ensemble.cpp
 class ThreadPool;         // defined in src/thread_pool.hpp
@@ -22,7 +22,7 @@ struct Backend;     // defined in src/kernels/backend.hpp
 struct FitData;     // defined in src/fit/optimize.hpp
 struct AdamState;   // defined in src/fit/optimize.hpp
 
-enum class Task : uint8_t { Regression = 0, Binary = 1, Multiclass = 2 };
+enum class Task : uint8_t { regression = 0, binary = 1, multiclass = 2 };
 
 // float and double follow one rule throughout boxwood: what is compared or
 // stored is float32, what is summed or fitted is float64. CatBoost compares the
@@ -34,7 +34,7 @@ enum class Task : uint8_t { Regression = 0, Binary = 1, Multiclass = 2 };
 
 /// How the leaf values are stored: float32, or int8 codes with one float32
 /// step per tree (the value of a leaf is q * step; see set_leaf_type).
-enum class LeafType : uint8_t { Float32 = 0, Int8 = 1 };
+enum class LeafType : uint8_t { float32 = 0, int8 = 1 };
 
 /// A batch of observations. numeric: n x n_numeric float32, row-major, NaN = missing.
 /// categorical: one span of n values per categorical feature, in CatBoost's
@@ -63,7 +63,7 @@ struct StopRule {
 };
 
 /// Which leaf-refit optimizer to use.
-enum class OptimizerKind : uint8_t { TreeNewton, Adam, GradientDescent };
+enum class OptimizerKind : uint8_t { tree_newton, adam, gradient_descent };
 
 /// The name of an optimizer kind: "tree_newton", "adam" or "gradient_descent".
 const char* optimizer_name(OptimizerKind kind);
@@ -77,7 +77,7 @@ std::vector<std::string> available_backends();
 /// How `fit` chooses the strength lambda: one run with a fixed lambda, a
 /// warm-started path over decreasing lambdas selected on the holdout, or one
 /// run stopped early on the holdout.
-enum class Strategy : uint8_t { Fixed, Path, EarlyStop };
+enum class Strategy : uint8_t { fixed, path, early_stop };
 
 /// Options for a leaf refit: the penalty strength, the optimizer, the
 /// learning rate (0 = the optimizer's default), the stop rule, the
@@ -85,10 +85,10 @@ enum class Strategy : uint8_t { Fixed, Path, EarlyStop };
 /// (split evaluations or bytes, not both).
 struct FitOptions {
   double lambda = 1.0;
-  OptimizerKind optimizer = OptimizerKind::TreeNewton;
+  OptimizerKind optimizer = OptimizerKind::tree_newton;
   double learning_rate = 0.0;
   StopRule stop;
-  Strategy strategy = Strategy::Fixed;
+  Strategy strategy = Strategy::fixed;
   std::optional<uint32_t> split_budget;  // prune to at most this many split evaluations per observation
   // Prune to at most this many bytes of to_bytes(), without the state of online
   // updates with Adam (16 bytes per leaf value once `update` ran with Adam).
@@ -152,7 +152,7 @@ struct Info {
   uint32_t n_trees;
   uint32_t n_splits;
   uint64_t tree_bytes;
-  LeafType leaf_type = LeafType::Float32;
+  LeafType leaf_type = LeafType::float32;
   std::vector<uint32_t> numeric_flat_index;
   std::vector<uint32_t> categorical_flat_index;
   double fit_lambda = std::numeric_limits<double>::quiet_NaN();
@@ -204,39 +204,39 @@ class ObliviousTreeEnsemble {
   /// round trip is bit-exact.
   std::vector<std::byte> to_bytes() const;
 
-  /// Write the raw margins of the observations of X (bias + leaf sums) to `out`,
+  /// Write the raw margins of the observations of batch (bias + leaf sums) to `out`,
   /// n x K, row-major. The scratch memory is a workspace of the calling thread
   /// (one per thread, shared by all ensembles, kept until the thread ends), so
   /// repeated calls allocate nothing after the first.
-  /// Throws Error if X.numeric.size() != X.n * n_numeric, X.categorical does
+  /// Throws Error if batch.numeric.size() != batch.n * n_numeric, batch.categorical does
   /// not hold n_categorical spans of n values (dictionary-encoded: if
-  /// X.categorical_codes does not hold n_categorical spans of n codes, each
-  /// less than its dictionary's size), or out.size() != X.n * K.
-  void predict_margin(const Batch& X, std::span<double> out) const;
+  /// batch.categorical_codes does not hold n_categorical spans of n codes, each
+  /// less than its dictionary's size), or out.size() != batch.n * K.
+  void predict_margin(const Batch& batch, std::span<double> out) const;
 
-  /// predict_margin with the scratch memory of `ws` (see Workspace).
+  /// predict_margin with the scratch memory of `workspace` (see Workspace).
   /// Throws Error with the same shape rules as predict_margin.
-  void predict_margin(const Batch& X, std::span<double> out, Workspace& ws) const;
+  void predict_margin(const Batch& batch, std::span<double> out, Workspace& workspace) const;
 
-  /// Write the task output of the margins of X -- identity (regression), sigmoid
+  /// Write the task output of the margins of batch -- identity (regression), sigmoid
   /// (binary) or softmax (multiclass) -- to `out`, n x K, row-major, with the
   /// workspace of the calling thread (as predict_margin).
   /// Throws Error with the same shape rules as predict_margin.
-  void predict(const Batch& X, std::span<double> out) const;
+  void predict(const Batch& batch, std::span<double> out) const;
 
-  /// predict with the scratch memory of `ws` (see Workspace).
+  /// predict with the scratch memory of `workspace` (see Workspace).
   /// Throws Error with the same shape rules as predict_margin.
-  void predict(const Batch& X, std::span<double> out, Workspace& ws) const;
+  void predict(const Batch& batch, std::span<double> out, Workspace& workspace) const;
 
-  /// Write the leaf index of every observation of X in every tree to `out`,
+  /// Write the leaf index of every observation of batch in every tree to `out`,
   /// n x n_trees, row-major, with the workspace of the calling thread (as
   /// predict_margin).
   /// Throws Error with the same shape rules as predict_margin.
-  void leaf_index(const Batch& X, std::span<uint8_t> out) const;
+  void leaf_index(const Batch& batch, std::span<uint8_t> out) const;
 
-  /// leaf_index with the scratch memory of `ws` (see Workspace).
+  /// leaf_index with the scratch memory of `workspace` (see Workspace).
   /// Throws Error with the same shape rules as predict_margin.
-  void leaf_index(const Batch& X, std::span<uint8_t> out, Workspace& ws) const;
+  void leaf_index(const Batch& batch, std::span<uint8_t> out, Workspace& workspace) const;
 
   /// A workspace with room for every call of this ensemble with its current
   /// thread count (see set_threads), so those calls allocate nothing; only a
@@ -288,7 +288,7 @@ class ObliviousTreeEnsemble {
   Info info() const;
 
   /// The number of outputs K (info().n_outputs, without building the whole Info).
-  uint32_t n_outputs() const { return K_; }
+  uint32_t n_outputs() const { return n_outputs_; }
 
   /// The number of trees (info().n_trees, without building the whole Info).
   uint32_t n_trees() const { return static_cast<uint32_t>(depth_.size()); }
@@ -366,7 +366,7 @@ class ObliviousTreeEnsemble {
   void shrink_stored();
 
   /// The raw pointer view the kernels work on.
-  OTEView view() const;
+  OteView kernel_view() const;
 
   /// The value of leaf value j of tree t: the stored float for Float32,
   /// q * step (exact in float64) for Int8.
@@ -406,15 +406,15 @@ class ObliviousTreeEnsemble {
   /// its depth, k splits, 2^k * K leaves and, for Int8, its step.
   uint64_t tree_bytes(uint32_t k) const;
 
-  /// Checks the shapes of X and of `out` (`out_per_obs` values per observation),
-  /// encodes X in observation blocks and calls kernel(backend, view, codes, n_obs,
+  /// Checks the shapes of batch and of `out` (`out_per_obs` values per observation),
+  /// encodes batch in observation blocks and calls kernel(backend, view, codes, n_obs,
   /// scratch, out_block) per block, where out_block holds the block's observations
-  /// of `out`; all scratch memory comes from `ws`.
+  /// of `out`; all scratch memory comes from `workspace`.
   template <class T, class Kernel>
-  void for_each_block(const Batch& X, std::span<T> out, size_t out_per_obs, Workspace& ws, Kernel kernel) const;
+  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace, Kernel kernel) const;
 
-  Task task_ = Task::Regression;
-  uint32_t K_ = 1;
+  Task task_ = Task::regression;
+  uint32_t n_outputs_ = 1;
   uint32_t n_numeric_ = 0;     // columns of Batch.numeric
   uint32_t n_categorical_ = 0;  // columns of Batch.categorical
 
@@ -460,7 +460,7 @@ class ObliviousTreeEnsemble {
   std::vector<uint8_t> split_kind_;      // 0 = GT "code > arg", 1 = EQ "code == arg"
   std::vector<uint8_t> split_arg_;
   std::vector<float> leaves_;            // tree t: 2^depth[t] x K, leaf-major (j*K + k)
-  LeafType leaf_type_ = LeafType::Float32;
+  LeafType leaf_type_ = LeafType::float32;
   std::vector<int8_t> leaves_q_;       // Int8: the quantized leaves, same layout as leaves_
   std::vector<float> leaf_scale_;      // Int8: the step of each tree (leaf value = q * step)
   std::vector<double> bias_;             // K

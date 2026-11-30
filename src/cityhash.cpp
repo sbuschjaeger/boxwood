@@ -10,11 +10,11 @@ static_assert(std::endian::native == std::endian::little, "boxwood loads little-
 namespace boxwood {
 namespace {
 
-constexpr uint64_t kK0 = 0xC3A5C85C97CB3127ULL;
-constexpr uint64_t kK1 = 0xB492B66FBE98F273ULL;
-constexpr uint64_t kK2 = 0x9AE16A3B2F90404FULL;
-constexpr uint64_t kK3 = 0xC949D7C7509E6557ULL;
-constexpr uint64_t kMul = 0x9DDFEA08EB382D69ULL;
+constexpr uint64_t k0 = 0xC3A5C85C97CB3127ULL;
+constexpr uint64_t k1 = 0xB492B66FBE98F273ULL;
+constexpr uint64_t k2 = 0x9AE16A3B2F90404FULL;
+constexpr uint64_t k3 = 0xC949D7C7509E6557ULL;
+constexpr uint64_t mul = 0x9DDFEA08EB382D69ULL;
 
 inline uint64_t rot(uint64_t v, uint32_t s) { return (v >> s) | (v << (64 - s)); }
 
@@ -35,9 +35,9 @@ inline uint64_t load32(const char* s, size_t i) {
 inline uint8_t byte_at(const char* s, size_t i) { return static_cast<uint8_t>(s[i]); }
 
 uint64_t hash_len16(uint64_t u, uint64_t v) {
-  const uint64_t a = shift_mix((u ^ v) * kMul);
-  const uint64_t b = shift_mix((v ^ a) * kMul);
-  return b * kMul;
+  const uint64_t a = shift_mix((u ^ v) * mul);
+  const uint64_t b = shift_mix((v ^ a) * mul);
+  return b * mul;
 }
 
 uint64_t hash_len0to16(const char* s, uint64_t n) {
@@ -53,17 +53,17 @@ uint64_t hash_len0to16(const char* s, uint64_t n) {
   if (n > 0) {
     const uint64_t y = byte_at(s, 0) + (byte_at(s, n >> 1) << 8);
     const uint64_t z = n + (byte_at(s, n - 1) << 2);
-    return shift_mix((y * kK2) ^ (z * kK3)) * kK2;
+    return shift_mix((y * k2) ^ (z * k3)) * k2;
   }
-  return kK2;
+  return k2;
 }
 
 uint64_t hash_len17to32(const char* s, uint64_t n) {
-  const uint64_t a = load64(s, 0) * kK1;
+  const uint64_t a = load64(s, 0) * k1;
   const uint64_t x = load64(s, 8);
-  const uint64_t c = load64(s, n - 8) * kK2;
-  const uint64_t d = load64(s, n - 16) * kK0;
-  return hash_len16(rot(a - x, 43) + rot(c, 30) + d, a + rot(x ^ kK3, 20) - c + n);
+  const uint64_t c = load64(s, n - 8) * k2;
+  const uint64_t d = load64(s, n - 16) * k0;
+  return hash_len16(rot(a - x, 43) + rot(c, 30) + d, a + rot(x ^ k3, 20) - c + n);
 }
 
 struct Pair {
@@ -87,7 +87,7 @@ Pair weak_hash_at(const char* s, size_t i, uint64_t a, uint64_t b) {
 
 uint64_t hash_len33to64(const char* s, uint64_t n) {
   const uint64_t z0 = load64(s, 24);
-  uint64_t a = load64(s, 0) + (n + load64(s, n - 16)) * kK0;
+  uint64_t a = load64(s, 0) + (n + load64(s, n - 16)) * k0;
   uint64_t x = rot(a + z0, 52);
   uint64_t c = rot(a, 37);
   a += load64(s, 8);
@@ -106,8 +106,8 @@ uint64_t hash_len33to64(const char* s, uint64_t n) {
   const uint64_t wf = a + z;
   const uint64_t ws = x + rot(a, 31) + c;
 
-  const uint64_t r = shift_mix((vf + ws) * kK2 + (wf + vs) * kK0);
-  return shift_mix(r * kK0 + vs) * kK2;
+  const uint64_t r = shift_mix((vf + ws) * k2 + (wf + vs) * k0);
+  return shift_mix(r * k0 + vs) * k2;
 }
 
 }  // namespace
@@ -119,26 +119,26 @@ uint64_t city_hash64(std::string_view s) {
   if (n <= 64) return hash_len33to64(d, n);
 
   uint64_t x = load64(d, 0);
-  uint64_t y = load64(d, n - 16) ^ kK1;
-  uint64_t z = load64(d, n - 56) ^ kK0;
+  uint64_t y = load64(d, n - 16) ^ k1;
+  uint64_t z = load64(d, n - 56) ^ k0;
   Pair v = weak_hash_at(d, n - 64, n, y);
-  Pair w = weak_hash_at(d, n - 32, n * kK1, kK0);
-  z += shift_mix(v.second) * kK1;
-  x = rot(z + x, 39) * kK1;
-  y = rot(y, 33) * kK1;
+  Pair w = weak_hash_at(d, n - 32, n * k1, k0);
+  z += shift_mix(v.second) * k1;
+  x = rot(z + x, 39) * k1;
+  y = rot(y, 33) * k1;
   // The loop runs over the first (n - 1) rounded down to a multiple of 64 bytes;
   // the last 64 bytes are already folded into v, w, x, y, z above.
   for (size_t i = 0, end = static_cast<size_t>((n - 1) / 64) * 64; i < end; i += 64) {
-    x = rot(x + y + v.first + load64(d, i + 16), 37) * kK1;
-    y = rot(y + v.second + load64(d, i + 48), 42) * kK1;
+    x = rot(x + y + v.first + load64(d, i + 16), 37) * k1;
+    y = rot(y + v.second + load64(d, i + 48), 42) * k1;
     x ^= w.second;
     y ^= v.first;
     z = rot(z ^ w.first, 33);
-    v = weak_hash_at(d, i, v.second * kK1, x + w.first);
+    v = weak_hash_at(d, i, v.second * k1, x + w.first);
     w = weak_hash_at(d, i + 32, z + w.second, y);
     std::swap(z, x);
   }
-  return hash_len16(hash_len16(v.first, w.first) + shift_mix(y) * kK1 + z,
+  return hash_len16(hash_len16(v.first, w.first) + shift_mix(y) * k1 + z,
                     hash_len16(v.second, w.second) + x);
 }
 

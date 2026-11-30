@@ -12,9 +12,9 @@ namespace boxwood {
 /// Object members keep their order from the input.
 class Json {
  public:
-  enum class Type : uint8_t { Null, Bool, Number, String, Array, Object };
+  enum class Type : uint8_t { null, boolean, number, string, array, object };
 
-  Type type = Type::Null;
+  Type type = Type::null;
   bool bool_value = false;
   double number = 0.0;
   std::string string;
@@ -24,7 +24,7 @@ class Json {
   std::vector<std::string> object_keys;
   std::vector<Json> object_values;
 
-  bool is_null() const { return type == Type::Null; }
+  bool is_null() const { return type == Type::null; }
 
   /// Number of elements (array), members (object) or bytes (string); 0 otherwise.
   size_t size() const;

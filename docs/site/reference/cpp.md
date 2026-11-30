@@ -60,7 +60,7 @@ the first.
     call runs on its calling thread alone. Results do not depend on the number of threads. Not serialized.
 
 `void set_leaf_type(LeafType type)`
-:   Store the leaves as `Float32` or `Int8` ([int8 rule](../explanations/numerics.md)). Part of the serialized
+:   Store the leaves as `LeafType::float32` or `LeafType::int8` ([int8 rule](../explanations/numerics.md)). Part of the serialized
     model.
 
 ### Fitting
@@ -70,7 +70,7 @@ the first.
     An empty `holdout` (`n = 0`) means none. The features are read once, to compute the leaf indices
     (n × n_trees bytes, kept during the fit), so the spans can point into memory-mapped files. Throws `Error` if
     `y` or `weight` have the wrong size, a weight is negative or all are 0, `lambda < 0`, `learning_rate < 0`,
-    `Path` / `EarlyStop` get no holdout observations, or the features have the wrong shape (as in `predict_margin`).
+    `path` / `early_stop` get no holdout observations, or the features have the wrong shape (as in `predict_margin`).
 
 `UpdateReport update(const Batch& window, int steps)`
 :   Run `steps` iterations of the last fit's optimizer on `window`, anchored at the current leaves, with the
@@ -102,10 +102,10 @@ struct Batch {
 ## Options and reports
 
 ```cpp
-enum class Task : uint8_t { Regression, Binary, Multiclass };
-enum class LeafType : uint8_t { Float32, Int8 };
-enum class OptimizerKind : uint8_t { TreeNewton, Adam, GradientDescent };
-enum class Strategy : uint8_t { Fixed, Path, EarlyStop };
+enum class Task : uint8_t { regression, binary, multiclass };
+enum class LeafType : uint8_t { float32, int8 };
+enum class OptimizerKind : uint8_t { tree_newton, adam, gradient_descent };
+enum class Strategy : uint8_t { fixed, path, early_stop };
 
 struct StopRule {
   int max_iter = 200;         // iterations per optimizer run
@@ -116,10 +116,10 @@ struct StopRule {
 
 struct FitOptions {
   double lambda = 1.0;
-  OptimizerKind optimizer = OptimizerKind::TreeNewton;
+  OptimizerKind optimizer = OptimizerKind::tree_newton;
   double learning_rate = 0.0;                // 0 = the optimizer's default
   StopRule stop;
-  Strategy strategy = Strategy::Fixed;
+  Strategy strategy = Strategy::fixed;
   std::optional<uint32_t> split_budget;      // prune to at most this many split evaluations per observation
 };
 

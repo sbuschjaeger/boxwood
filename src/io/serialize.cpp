@@ -20,9 +20,9 @@ static_assert(std::endian::native == std::endian::little, "boxwood stores little
 namespace {
 
 using Magic = std::array<char, 4>;
-constexpr Magic kMagic = {'B', 'X', 'W', 'D'};
+constexpr Magic magic = {'B', 'X', 'W', 'D'};
 // Version 2: int8 steps are shared per block of trees (see quantize_leaves).
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t version = 2;
 
 /// Appends a scalar raw, or an array as its length and its raw elements.
 template <class T>
@@ -82,57 +82,57 @@ struct Reader {
 }  // namespace
 
 template <class Self, class F>
-void ObliviousTreeEnsemble::for_each_stored(Self& e, F f) {
-  f(e.numeric_flat_index_);
-  f(e.categorical_flat_index_);
-  f(e.numeric_column_);
-  f(e.border_count_);
-  f(e.nan_high_);
-  f(e.borders_);
-  f(e.onehot_column_);
-  f(e.onehot_count_);
-  f(e.onehot_values_);
-  f(e.proj_size_);
-  f(e.elem_kind_);
-  f(e.elem_column_);
-  f(e.elem_border_);
-  f(e.elem_nan_high_);
-  f(e.elem_value_);
-  f(e.table_projection_);
-  f(e.table_size_);
-  f(e.table_keys_);
-  f(e.ctr_table_);
-  f(e.ctr_default_code_);
-  f(e.ctr_codes_);
-  f(e.depth_);
-  f(e.split_feature_);
-  f(e.split_kind_);
-  f(e.split_arg_);
-  if (e.leaf_type_ == LeafType::Int8) {
-    f(e.leaves_q_);
-    f(e.leaf_scale_);
+void ObliviousTreeEnsemble::for_each_stored(Self& ensemble, F f) {
+  f(ensemble.numeric_flat_index_);
+  f(ensemble.categorical_flat_index_);
+  f(ensemble.numeric_column_);
+  f(ensemble.border_count_);
+  f(ensemble.nan_high_);
+  f(ensemble.borders_);
+  f(ensemble.onehot_column_);
+  f(ensemble.onehot_count_);
+  f(ensemble.onehot_values_);
+  f(ensemble.proj_size_);
+  f(ensemble.elem_kind_);
+  f(ensemble.elem_column_);
+  f(ensemble.elem_border_);
+  f(ensemble.elem_nan_high_);
+  f(ensemble.elem_value_);
+  f(ensemble.table_projection_);
+  f(ensemble.table_size_);
+  f(ensemble.table_keys_);
+  f(ensemble.ctr_table_);
+  f(ensemble.ctr_default_code_);
+  f(ensemble.ctr_codes_);
+  f(ensemble.depth_);
+  f(ensemble.split_feature_);
+  f(ensemble.split_kind_);
+  f(ensemble.split_arg_);
+  if (ensemble.leaf_type_ == LeafType::int8) {
+    f(ensemble.leaves_q_);
+    f(ensemble.leaf_scale_);
   } else {
-    f(e.leaves_);
+    f(ensemble.leaves_);
   }
-  f(e.bias_);
+  f(ensemble.bias_);
   // Fit state: the lambda, sigma, optimizer and learning rate of the last fit
   // and the Adam state it ended with.
-  f(e.fit_lambda_);
-  f(e.fit_sigma_);
-  f(e.fit_optimizer_);
-  f(e.fit_learning_rate_);
-  f(e.adam_t_);
-  f(e.adam_m_);
-  f(e.adam_v_);
+  f(ensemble.fit_lambda_);
+  f(ensemble.fit_sigma_);
+  f(ensemble.fit_optimizer_);
+  f(ensemble.fit_learning_rate_);
+  f(ensemble.adam_t_);
+  f(ensemble.adam_m_);
+  f(ensemble.adam_v_);
 }
 
 std::vector<std::byte> ObliviousTreeEnsemble::to_bytes() const {
   std::vector<std::byte> out;
-  put(out, kMagic);
-  put<uint32_t>(out, kVersion);
+  put(out, magic);
+  put<uint32_t>(out, version);
   put(out, static_cast<uint8_t>(task_));
   put(out, static_cast<uint8_t>(leaf_type_));
-  put<uint32_t>(out, K_);
+  put<uint32_t>(out, n_outputs_);
   put<uint32_t>(out, n_numeric_);
   put<uint32_t>(out, n_categorical_);
   for_each_stored(*this, [&](const auto& member) { put(out, member); });
@@ -182,10 +182,10 @@ void ObliviousTreeEnsemble::check_arrays() const {
                elem_nan_high_.size() == elem_kind_.size() && elem_value_.size() == elem_kind_.size(),
            "projection element arrays must have equal length");
   BW_CHECK(sum_of(proj_size_) == elem_kind_.size(), "projection sizes do not match the element arrays");
-  for (size_t e = 0; e < elem_kind_.size(); ++e) {
-    BW_CHECK(elem_kind_[e] <= 2, "elem_kind out of range");
-    const uint32_t limit = elem_kind_[e] == 1 ? n_numeric_ : n_categorical_;
-    BW_CHECK(elem_column_[e] < limit, "elem_column out of range");
+  for (size_t ensemble = 0; ensemble < elem_kind_.size(); ++ensemble) {
+    BW_CHECK(elem_kind_[ensemble] <= 2, "elem_kind out of range");
+    const uint32_t limit = elem_kind_[ensemble] == 1 ? n_numeric_ : n_categorical_;
+    BW_CHECK(elem_column_[ensemble] < limit, "elem_column out of range");
   }
 
   BW_CHECK(table_size_.size() == Q, "table_size does not match the tables");
@@ -219,14 +219,14 @@ void ObliviousTreeEnsemble::check_arrays() const {
   }
 
   uint64_t leaf_sum = 0;
-  for (size_t t = 0; t < T; ++t) leaf_sum += (uint64_t{1} << depth_[t]) * K_;
-  if (leaf_type_ == LeafType::Int8) {
+  for (size_t t = 0; t < T; ++t) leaf_sum += (uint64_t{1} << depth_[t]) * n_outputs_;
+  if (leaf_type_ == LeafType::int8) {
     BW_CHECK(leaf_sum == leaves_q_.size(), "leaf counts do not match the int8 leaves array");
     BW_CHECK(leaf_scale_.size() == T, "leaf_scale does not match the number of trees");
     // The kernels sum a block's codes as integers: every step of a block must
     // be the block's largest step / 2^d with d in 0 .. 7.
-    for (size_t t0 = 0; t0 < T; t0 += kInt8TreeBlock) {
-      const size_t t1 = std::min<size_t>(t0 + kInt8TreeBlock, T);
+    for (size_t t0 = 0; t0 < T; t0 += int8_tree_block) {
+      const size_t t1 = std::min<size_t>(t0 + int8_tree_block, T);
       const float s = *std::max_element(leaf_scale_.begin() + t0, leaf_scale_.begin() + t1);
       BW_CHECK(std::isfinite(s) && s > 0.0f, "an int8 step is not positive and finite");
       for (size_t t = t0; t < t1; ++t) {
@@ -238,35 +238,35 @@ void ObliviousTreeEnsemble::check_arrays() const {
   } else {
     BW_CHECK(leaf_sum == leaves_.size(), "leaf counts do not match the leaves array");
   }
-  BW_CHECK(bias_.size() == K_, "bias size does not match K");
+  BW_CHECK(bias_.size() == n_outputs_, "bias size does not match K");
   BW_CHECK(fit_optimizer_ <= 2, "unknown optimizer of the last fit");
   BW_CHECK(adam_m_.size() == adam_v_.size(), "adam moments must have equal length");
 }
 
 ObliviousTreeEnsemble ObliviousTreeEnsemble::from_bytes(std::span<const std::byte> bytes) {
   Reader r{bytes.data(), bytes.size()};
-  ObliviousTreeEnsemble e;
+  ObliviousTreeEnsemble ensemble;
 
-  BW_CHECK(r.scalar<Magic>() == kMagic, "bad magic: not a boxwood model");
-  BW_CHECK(r.scalar<uint32_t>() == kVersion, "unsupported version");
+  BW_CHECK(r.scalar<Magic>() == magic, "bad magic: not a boxwood model");
+  BW_CHECK(r.scalar<uint32_t>() == version, "unsupported version");
   const uint8_t task = r.scalar<uint8_t>();
   BW_CHECK(task <= 2, "bad task value");
   const uint8_t leaf_type = r.scalar<uint8_t>();
   BW_CHECK(leaf_type <= 1, "unsupported leaf type");
-  e.leaf_type_ = static_cast<LeafType>(leaf_type);
-  e.K_ = r.scalar<uint32_t>();
-  e.n_numeric_ = r.scalar<uint32_t>();
-  e.n_categorical_ = r.scalar<uint32_t>();
-  BW_CHECK(e.K_ >= 1, "K must be >= 1");
-  BW_CHECK(task == 2 || e.K_ == 1, "K must be 1 for regression and binary");
-  e.task_ = static_cast<Task>(task);
+  ensemble.leaf_type_ = static_cast<LeafType>(leaf_type);
+  ensemble.n_outputs_ = r.scalar<uint32_t>();
+  ensemble.n_numeric_ = r.scalar<uint32_t>();
+  ensemble.n_categorical_ = r.scalar<uint32_t>();
+  BW_CHECK(ensemble.n_outputs_ >= 1, "K must be >= 1");
+  BW_CHECK(task == 2 || ensemble.n_outputs_ == 1, "K must be 1 for regression and binary");
+  ensemble.task_ = static_cast<Task>(task);
 
-  for_each_stored(e, [&](auto& member) { r.read(member); });
+  for_each_stored(ensemble, [&](auto& member) { r.read(member); });
   BW_CHECK(r.rem == 0, "trailing bytes after the model");
 
-  e.check_arrays();
-  e.rebuild_derived();
-  return e;
+  ensemble.check_arrays();
+  ensemble.rebuild_derived();
+  return ensemble;
 }
 
 }  // namespace boxwood

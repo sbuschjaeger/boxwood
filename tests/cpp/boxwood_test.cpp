@@ -63,7 +63,7 @@ static void test_json() {
     "h": "\uD83D\uDE00"
   })";
   const boxwood::Json j = boxwood::parse_json(s);
-  CHECK(j.type == boxwood::Json::Type::Object);
+  CHECK(j.type == boxwood::Json::Type::object);
   CHECK(j.size() == 6);
   CHECK(j.at("a").size() == 2);
   CHECK(j.at("a")[0].as_double() == 1.0);
@@ -216,7 +216,7 @@ static void check_targets(const boxwood::ObliviousTreeEnsemble& e, const std::ve
 
 static void test_encoder_oracle() {
   const auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model());
-  CHECK(e.info().task == boxwood::Task::Regression);
+  CHECK(e.info().task == boxwood::Task::regression);
   CHECK(e.info().n_outputs == 1);
   CHECK(e.info().n_numeric == 2);
   CHECK(e.info().n_trees == 3);
@@ -257,7 +257,7 @@ static void test_many_trees() {
 // ----------------------------------------------------- serialization tests
 
 // Element size of each serialized array, in layout order (after the header).
-static const size_t kElemSize[27] = {4, 4, 4, 4, 1, 4, 4, 1, 4, 4, 1, 4, 4, 1,
+static const size_t elem_size[27] = {4, 4, 4, 4, 1, 4, 4, 1, 4, 4, 1, 4, 4, 1,
                                     4, 4, 4, 8, 4, 1, 1, 1, 4, 1, 1, 4, 8};
 
 // Offset of the data of array `idx` in a serialized model (header: magic 4,
@@ -268,7 +268,7 @@ static size_t array_data_offset(const std::vector<std::byte>& b, size_t idx) {
   for (size_t i = 0; i < idx; ++i) {
     uint64_t cnt = 0;
     std::memcpy(&cnt, b.data() + pos, 8);
-    pos += 8 + static_cast<size_t>(cnt) * kElemSize[i];
+    pos += 8 + static_cast<size_t>(cnt) * elem_size[i];
   }
   return pos + 8;
 }
@@ -331,8 +331,8 @@ static void test_serialization() {
 // ------------------------------------------------------ categorical model
 
 // The CTR projection hash of the reference: acc = M * (acc + M * v).
-static const uint64_t kMix = 0x4906BA494954CB65ULL;
-static uint64_t mixf(uint64_t acc, uint64_t v) { return kMix * (acc + kMix * v); }
+static const uint64_t mix = 0x4906BA494954CB65ULL;
+static uint64_t mixf(uint64_t acc, uint64_t v) { return mix * (acc + mix * v); }
 static uint64_t signext(int32_t h) { return static_cast<uint64_t>(static_cast<int64_t>(h)); }
 
 // A model with one numeric feature (f0, borders {0, 1} AsFalse), one float
@@ -401,9 +401,9 @@ struct CatObs {
   double margin;
 };
 
-static const float kNaN = std::numeric_limits<float>::quiet_NaN();
+static const float nan_value = std::numeric_limits<float>::quiet_NaN();
 
-static const CatObs kCatObs[] = {
+static const CatObs cat_obs[] = {
     {2.0f, 5.0f, "a", 2, 3, 860.5},   // ctr0=1, ctr1=1 (key a1)
     {0.0f, 0.0f, "a", 2, 0, 260.5},   // ctr1 key (a,0) not in table -> default
     {0.6f, 5.0f, "a", 2, 1, 460.5},   // ctr1=1, x0 <= 1
@@ -411,17 +411,17 @@ static const CatObs kCatObs[] = {
     {2.0f, 5.0f, "b", 1, 2, 640.5},   // ctr1 key (b,1) not in table
     {0.0f, 0.0f, "c", 0, 0, 220.5},   // ctr0("c")=0
     {2.0f, 0.0f, "z", 0, 2, 620.5},   // unknown category: default codes
-    {0.0f, kNaN, "a", 2, 1, 460.5},   // NaN in the float element, AsTrue -> bit 1
+    {0.0f, nan_value, "a", 2, 1, 460.5},   // NaN in the float element, AsTrue -> bit 1
 };
 
 static void check_cat_obs(const boxwood::ObliviousTreeEnsemble& e) {
-  const size_t n = sizeof(kCatObs) / sizeof(CatObs);
+  const size_t n = sizeof(cat_obs) / sizeof(CatObs);
   std::vector<float> X(2 * n);
   std::vector<std::string_view> cat(n);
   for (size_t i = 0; i < n; ++i) {
-    X[2 * i] = kCatObs[i].x0;
-    X[2 * i + 1] = kCatObs[i].x1;
-    cat[i] = kCatObs[i].cat;
+    X[2 * i] = cat_obs[i].x0;
+    X[2 * i + 1] = cat_obs[i].x1;
+    cat[i] = cat_obs[i].cat;
   }
   const boxwood::Batch B{std::span<const float>(X), n,
                         {std::span<const std::string_view>(cat)}};
@@ -430,9 +430,9 @@ static void check_cat_obs(const boxwood::ObliviousTreeEnsemble& e) {
   e.leaf_index(B, li);
   e.predict_margin(B, m);
   for (size_t i = 0; i < n; ++i) {
-    CHECK(li[2 * i] == kCatObs[i].leaf0);
-    CHECK(li[2 * i + 1] == kCatObs[i].leaf1);
-    CHECK(near(m[i], kCatObs[i].margin));
+    CHECK(li[2 * i] == cat_obs[i].leaf0);
+    CHECK(li[2 * i + 1] == cat_obs[i].leaf1);
+    CHECK(near(m[i], cat_obs[i].margin));
   }
   // The same observations dictionary-encoded give the same bits.
   std::vector<std::string_view> dict;
@@ -528,7 +528,7 @@ static void test_categorical_serialization() {
 // A random numeric model: 4 float features with 1, 3, 17 and 255 borders
 // (ascending integers), `n_trees` trees with random depths 0..max_depth and
 // random splits, random leaf values, K outputs.
-static std::string random_numeric_model(uint32_t K, int n_trees, int max_depth, std::mt19937& rng) {
+static std::string random_numeric_model(uint32_t n_outputs, int n_trees, int max_depth, std::mt19937& rng) {
   const std::vector<int> border_counts = {1, 3, 17, 255};
   std::vector<std::string> feats;
   for (size_t i = 0; i < border_counts.size(); ++i) {
@@ -549,13 +549,13 @@ static std::string random_numeric_model(uint32_t K, int n_trees, int max_depth, 
       splits.push_back(make_split(static_cast<int>(fi), std::to_string(b + 1)));
     }
     std::vector<std::string> leaves;
-    const size_t nleaf = (size_t{1} << d) * K;
+    const size_t nleaf = (size_t{1} << d) * n_outputs;
     for (size_t j = 0; j < nleaf; ++j) leaves.push_back(std::to_string(leaf_dist(rng)));
     trees.push_back(make_tree(splits, join(leaves)));
   }
   std::vector<std::string> bias;
-  for (uint32_t k = 0; k < K; ++k) bias.push_back("0.5");
-  return make_model(K == 1 ? "RMSE" : "MultiClass", "1", bias, feats, trees);
+  for (uint32_t k = 0; k < n_outputs; ++k) bias.push_back("0.5");
+  return make_model(n_outputs == 1 ? "RMSE" : "MultiClass", "1", bias, feats, trees);
 }
 
 // A value for X: mostly inside the border range, with NaN and +/-inf.
@@ -617,7 +617,7 @@ static void test_backends() {
     auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(
         random_numeric_model(K, 150, max_depth, rng));
     CHECK(e.info().n_trees == 150);
-    for (const boxwood::LeafType lt : {boxwood::LeafType::Float32, boxwood::LeafType::Int8}) {
+    for (const boxwood::LeafType lt : {boxwood::LeafType::float32, boxwood::LeafType::int8}) {
       e.set_leaf_type(lt);
       CHECK(e.info().leaf_type == lt);
       for (const size_t n : row_counts) {
@@ -752,8 +752,8 @@ static void test_int8_quantization() {
   for (const float x : w) max_abs = std::max(max_abs, std::fabs(x));
   const float s = max_abs / 127.0f;  // the tree's scale
 
-  e.set_leaf_type(boxwood::LeafType::Int8);
-  CHECK(e.info().leaf_type == boxwood::LeafType::Int8);
+  e.set_leaf_type(boxwood::LeafType::int8);
+  CHECK(e.info().leaf_type == boxwood::LeafType::int8);
 
   // |w - float(q)*s| <= s/2 (+ float32 rounding of the product), per leaf.
   std::vector<float> X(8);
@@ -771,15 +771,15 @@ static void test_int8_quantization() {
 
   // Int8 -> Float32 keeps the dequantized values (rounded to float32), and
   // Float32 -> Int8 again gives the same codes and steps (the bytes are equal).
-  e.set_leaf_type(boxwood::LeafType::Float32);
-  CHECK(e.info().leaf_type == boxwood::LeafType::Float32);
-  e.set_leaf_type(boxwood::LeafType::Int8);
+  e.set_leaf_type(boxwood::LeafType::float32);
+  CHECK(e.info().leaf_type == boxwood::LeafType::float32);
+  e.set_leaf_type(boxwood::LeafType::int8);
   CHECK(e.to_bytes() == b1);
 
   // All-zero leaves: scale 1, codes 0.
   auto z = boxwood::ObliviousTreeEnsemble::from_catboost_json(
       leaf_per_bit_model(std::vector<std::string>(256, "0")));
-  z.set_leaf_type(boxwood::LeafType::Int8);
+  z.set_leaf_type(boxwood::LeafType::int8);
   const std::vector<float> xz(8, 1.f);
   std::vector<double> mz(1);
   z.predict_margin(boxwood::Batch{std::span<const float>(xz), 1}, mz);
@@ -891,7 +891,7 @@ static void test_predict_links() {
   const std::string f = "{\"flat_feature_index\":0,\"borders\":[0],\"nan_value_treatment\":\"AsFalse\"}";
   const auto eb = boxwood::ObliviousTreeEnsemble::from_catboost_json(
       make_model("Logloss", "1", {"0"}, {f}, {make_tree({make_split(0, "0")}, "0,2")}));
-  CHECK(eb.info().task == boxwood::Task::Binary);
+  CHECK(eb.info().task == boxwood::Task::binary);
   std::vector<float> xb = {1.f, -1.f};
   std::vector<double> pb(2);
   eb.predict(boxwood::Batch{std::span<const float>(xb), 2}, pb);
@@ -902,7 +902,7 @@ static void test_predict_links() {
     "scale_and_bias":[1,[0,0,0]],"features_info":{"float_features":[]},
     "oblivious_trees":[{"splits":null,"leaf_values":[1,2,3]}]})";
   const auto em = boxwood::ObliviousTreeEnsemble::from_catboost_json(mc);
-  CHECK(em.info().task == boxwood::Task::Multiclass);
+  CHECK(em.info().task == boxwood::Task::multiclass);
   CHECK(em.info().n_outputs == 3);
   std::vector<double> pm(3);
   em.predict(boxwood::Batch{{}, 1}, pm);
@@ -1069,14 +1069,14 @@ static void test_choose_levels() {
 // batch (whose first call hashes the dictionary).
 static void test_no_allocations() {
   auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(cat_model_json());
-  const size_t n_cases = sizeof(kCatObs) / sizeof(CatObs);
+  const size_t n_cases = sizeof(cat_obs) / sizeof(CatObs);
   const size_t n = 300;
   std::vector<float> X(2 * n);
   std::vector<std::string_view> cat(n);
   std::vector<std::string_view> dict;
   std::vector<uint32_t> codes(n);
   for (size_t i = 0; i < n; ++i) {
-    const CatObs& o = kCatObs[i % n_cases];
+    const CatObs& o = cat_obs[i % n_cases];
     X[2 * i] = o.x0;
     X[2 * i + 1] = o.x1;
     cat[i] = o.cat;
@@ -1105,7 +1105,7 @@ static void test_no_allocations() {
       e.leaf_index(D, li);
     }
   };
-  for (const boxwood::LeafType lt : {boxwood::LeafType::Float32, boxwood::LeafType::Int8}) {
+  for (const boxwood::LeafType lt : {boxwood::LeafType::float32, boxwood::LeafType::int8}) {
     e.set_leaf_type(lt);
     for (const std::string& name : boxwood::available_backends()) {
       e.set_backend(name);

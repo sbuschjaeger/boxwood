@@ -40,14 +40,14 @@ nb::ndarray<T, nb::numpy, nb::ndim<2>, nb::device::cpu> owned(std::vector<T>&& v
 }
 
 const char* task_name(Task t) {
-  return t == Task::Regression ? "regression" : t == Task::Binary ? "binary" : "multiclass";
+  return t == Task::regression ? "regression" : t == Task::binary ? "binary" : "multiclass";
 }
 
 const char* source_name(uint8_t source) {
   return source == 0 ? "numeric" : source == 1 ? "onehot" : "ctr";
 }
 
-const char* leaf_type_name(LeafType t) { return t == LeafType::Int8 ? "int8" : "float32"; }
+const char* leaf_type_name(LeafType t) { return t == LeafType::int8 ? "int8" : "float32"; }
 
 /// The FitReport as the dict the Python layer returns.
 nb::dict report_dict(const FitReport& r) {
@@ -122,7 +122,7 @@ Batch make_batch(const Input& x, const CatSpans& cat, const Vec& y, const Vec& w
 
 /// The optimizer named `name` (the names of optimizer_name).
 OptimizerKind optimizer_kind(std::string_view name) {
-  for (const OptimizerKind k : {OptimizerKind::TreeNewton, OptimizerKind::Adam, OptimizerKind::GradientDescent}) {
+  for (const OptimizerKind k : {OptimizerKind::tree_newton, OptimizerKind::adam, OptimizerKind::gradient_descent}) {
     if (name == optimizer_name(k)) return k;
   }
   throw nb::value_error("unknown optimizer; use tree_newton, adam or gradient_descent");
@@ -130,9 +130,9 @@ OptimizerKind optimizer_kind(std::string_view name) {
 
 /// The strategy named `name`: "fixed", "path" or "early_stop".
 Strategy strategy_kind(std::string_view name) {
-  if (name == "fixed") return Strategy::Fixed;
-  if (name == "path") return Strategy::Path;
-  if (name == "early_stop") return Strategy::EarlyStop;
+  if (name == "fixed") return Strategy::fixed;
+  if (name == "path") return Strategy::path;
+  if (name == "early_stop") return Strategy::early_stop;
   throw nb::value_error("unknown strategy; use fixed, path or early_stop");
 }
 
@@ -260,9 +260,9 @@ NB_MODULE(_boxwood, m) {
           "set_leaf_type",
           [](ObliviousTreeEnsemble& self, std::string_view name) {
             if (name == "int8") {
-              self.set_leaf_type(LeafType::Int8);
+              self.set_leaf_type(LeafType::int8);
             } else if (name == "float32") {
-              self.set_leaf_type(LeafType::Float32);
+              self.set_leaf_type(LeafType::float32);
             } else {
               throw nb::value_error("leaf type must be \"int8\" or \"float32\"");
             }

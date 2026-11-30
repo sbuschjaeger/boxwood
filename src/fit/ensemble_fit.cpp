@@ -22,7 +22,7 @@ FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout
   BW_CHECK(options.learning_rate >= 0.0, "learning_rate must be >= 0");
   BW_CHECK(!options.stop.use_holdout || holdout.n > 0, "use_holdout needs a holdout with observations");
   const auto check_targets = [&](const Batch& b) {
-    BW_CHECK(b.y.size() == b.n * K_, "y size does not match n * n_outputs");
+    BW_CHECK(b.y.size() == b.n * n_outputs_, "y size does not match n * n_outputs");
     BW_CHECK(b.weight.empty() || b.weight.size() == b.n, "weight size does not match n");
     for (const double v : b.weight) BW_CHECK(v >= 0.0, "weights must be >= 0");
   };
@@ -32,26 +32,26 @@ FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout
   // Regression without a given sigma: sigma = the weighted standard deviation
   // of y (West's one-pass update, stable for any mean; 1 if the variance is
   // 0). The fit then works on y / sigma.
-  double S = 0.0, mean = 0.0, m2 = 0.0;
-  if (!sigma && task_ == Task::Regression) {
+  double weight_sum = 0.0, mean = 0.0, m2 = 0.0;
+  if (!sigma && task_ == Task::regression) {
     for (size_t i = 0; i < train.n; ++i) {
       const double s = train.weight.empty() ? 1.0 : train.weight[i];
       if (s == 0.0) continue;
-      S += s;
+      weight_sum += s;
       const double delta = train.y[i] - mean;
-      mean += s / S * delta;
+      mean += s / weight_sum * delta;
       m2 += s * delta * (train.y[i] - mean);
     }
   }
 
   const size_t T = depth_.size();
   FitData d;
-  d.K = K_;
+  d.n_outputs = n_outputs_;
   d.n_trees = static_cast<uint32_t>(T);
   d.leaf_begin = tables_->leaf_begin.data();
   d.total = tables_->leaf_begin[T];
   d.lambda = options.lambda;
-  d.sigma = sigma.value_or(m2 > 0.0 ? std::sqrt(m2 / S) : 1.0);
+  d.sigma = sigma.value_or(m2 > 0.0 ? std::sqrt(m2 / weight_sum) : 1.0);
   d.stop = options.stop;
   d.anchor.resize(d.total);
   for (size_t t = 0; t < T; ++t) {
@@ -67,39 +67,39 @@ FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout
     r.n = b.n;
     r.leaf.resize(b.n * T);
     leaf_index(b, std::span<uint8_t>(r.leaf));
-    r.y.resize(b.n * K_);
-    for (size_t i = 0; i < b.n * K_; ++i) r.y[i] = b.y[i] / d.sigma;
+    r.y.resize(b.n * n_outputs_);
+    for (size_t i = 0; i < b.n * n_outputs_; ++i) r.y[i] = b.y[i] / d.sigma;
     r.weight = b.weight.empty() ? std::vector<double>(b.n, 1.0) : std::vector<double>(b.weight.begin(), b.weight.end());
-    for (const double v : r.weight) r.S += v;
+    for (const double v : r.weight) r.weight_sum += v;
     return r;
   };
   d.train = fit_observations(train);
-  BW_CHECK(d.train.S > 0.0, "the sum of the weights must be positive");
+  BW_CHECK(d.train.weight_sum > 0.0, "the sum of the weights must be positive");
   if (holdout.n > 0) {
     d.hold = fit_observations(holdout);
-    BW_CHECK(d.hold.S > 0.0, "the sum of the holdout weights must be positive");
+    BW_CHECK(d.hold.weight_sum > 0.0, "the sum of the holdout weights must be positive");
   }
   return d;
 }
 
 std::vector<double> ObliviousTreeEnsemble::start_theta(const FitData& d) const {
   std::vector<double> theta(d.anchor);
-  for (uint32_t k = 0; k < K_; ++k) theta.push_back(bias_[k] / d.sigma);
+  for (uint32_t k = 0; k < n_outputs_; ++k) theta.push_back(bias_[k] / d.sigma);
   return theta;
 }
 
 void ObliviousTreeEnsemble::write_back(const FitData& d, const std::vector<double>& theta) {
   std::vector<float> w(d.total);
   for (size_t j = 0; j < d.total; ++j) w[j] = static_cast<float>(theta[j] * d.sigma);
-  for (uint32_t k = 0; k < K_; ++k) bias_[k] = theta[d.total + k] * d.sigma;
+  for (uint32_t k = 0; k < n_outputs_; ++k) bias_[k] = theta[d.total + k] * d.sigma;
   store_leaves(std::move(w));
 }
 
 uint64_t ObliviousTreeEnsemble::tree_bytes(uint32_t k) const {
-  const bool q = leaf_type_ == LeafType::Int8;
+  const bool q = leaf_type_ == LeafType::int8;
   const uint64_t split = sizeof(split_feature_[0]) + sizeof(split_kind_[0]) + sizeof(split_arg_[0]);
   const uint64_t leaf = q ? sizeof(leaves_q_[0]) : sizeof(leaves_[0]);
-  return sizeof(depth_[0]) + k * split + (uint64_t{1} << k) * K_ * leaf + (q ? sizeof(leaf_scale_[0]) : 0);
+  return sizeof(depth_[0]) + k * split + (uint64_t{1} << k) * n_outputs_ * leaf + (q ? sizeof(leaf_scale_[0]) : 0);
 }
 
 FitReport ObliviousTreeEnsemble::fit(const Batch& train, const Batch& holdout,
@@ -136,8 +136,8 @@ FitReport ObliviousTreeEnsemble::fit(const Batch& train, const Batch& holdout,
   uint32_t removed = 0;
   {
     const FitData pd = fit_data(train, holdout, options);
-    std::vector<double> bias0(K_);
-    for (uint32_t k = 0; k < K_; ++k) bias0[k] = bias_[k] / pd.sigma;
+    std::vector<double> bias0(n_outputs_);
+    for (uint32_t k = 0; k < n_outputs_; ++k) bias0[k] = bias_[k] / pd.sigma;
     const PruneResult pr = prune_to_budget(task_, pd, std::move(bias0), cost, budget);
     removed = cut_to_levels(pr.u, pr.levels, pr.bias, pd.sigma);
   }
@@ -187,8 +187,8 @@ uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u,
   std::vector<uint32_t> new_split_feature;
   std::vector<uint8_t> new_split_kind, new_split_arg;
   std::vector<float> new_leaves;
-  std::vector<double> new_bias(K_);
-  for (uint32_t k = 0; k < K_; ++k) new_bias[k] = bias[k] * sigma;
+  std::vector<double> new_bias(n_outputs_);
+  for (uint32_t k = 0; k < n_outputs_; ++k) new_bias[k] = bias[k] * sigma;
   uint32_t removed = 0;
   size_t u_off = 0;
   for (size_t t = 0; t < depth_.size(); ++t) {
@@ -196,7 +196,7 @@ uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u,
     const size_t nodes = (size_t{1} << (depth_[t] + 1)) - 1;
     if (keep == 0) {
       ++removed;
-      for (uint32_t k = 0; k < K_; ++k) new_bias[k] += u[u_off + k] * sigma;  // the u_0 of the tree
+      for (uint32_t k = 0; k < n_outputs_; ++k) new_bias[k] += u[u_off + k] * sigma;  // the u_0 of the tree
     } else {
       new_depth.push_back(static_cast<uint8_t>(keep));
       for (uint32_t s = tables_->split_begin[t]; s < tables_->split_begin[t] + keep; ++s) {
@@ -205,16 +205,16 @@ uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u,
         new_split_arg.push_back(split_arg_[s]);
       }
       const size_t L = size_t{1} << keep;
-      std::vector<std::vector<double>> w(K_);
-      for (uint32_t k = 0; k < K_; ++k) {
+      std::vector<std::vector<double>> w(n_outputs_);
+      for (uint32_t k = 0; k < n_outputs_; ++k) {
         std::vector<double> uk(nodes);
-        for (size_t i = 0; i < nodes; ++i) uk[i] = u[u_off + i * K_ + k];
+        for (size_t i = 0; i < nodes; ++i) uk[i] = u[u_off + i * n_outputs_ + k];
         w[k] = from_level_basis(uk, keep);
       }
       for (size_t j = 0; j < L; ++j)
-        for (uint32_t k = 0; k < K_; ++k) new_leaves.push_back(static_cast<float>(w[k][j] * sigma));
+        for (uint32_t k = 0; k < n_outputs_; ++k) new_leaves.push_back(static_cast<float>(w[k][j] * sigma));
     }
-    u_off += nodes * K_;
+    u_off += nodes * n_outputs_;
   }
   depth_ = std::move(new_depth);
   split_feature_ = std::move(new_split_feature);

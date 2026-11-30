@@ -11,15 +11,15 @@
 
 namespace boxwood {
 
-void Squared::eval(const double* F, const double* y, uint32_t, double& loss, double* g, double* h) {
-  const double d = F[0] - y[0];
+void Squared::eval(const double* margin, const double* y, uint32_t, double& loss, double* g, double* h) {
+  const double d = margin[0] - y[0];
   loss = 0.5 * d * d;
   g[0] = d;
   h[0] = 1.0;
 }
 
-void Logistic::eval(const double* F, const double* y, uint32_t, double& loss, double* g, double* h) {
-  const double f = F[0];
+void Logistic::eval(const double* margin, const double* y, uint32_t, double& loss, double* g, double* h) {
+  const double f = margin[0];
   // One exp for both: softplus(f) = max(f,0) + log1p(e) and sigmoid(f) with
   // e = exp(-|f|), so neither overflows for any f.
   const double e = std::exp(-std::fabs(f));
@@ -30,16 +30,16 @@ void Logistic::eval(const double* F, const double* y, uint32_t, double& loss, do
   h[0] = p * (1.0 - p);
 }
 
-void Softmax::eval(const double* F, const double* y, uint32_t K, double& loss, double* g, double* h) {
-  double m = F[0];
-  for (uint32_t k = 1; k < K; ++k) m = std::max(m, F[k]);
+void Softmax::eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h) {
+  double m = margin[0];
+  for (uint32_t k = 1; k < n_outputs; ++k) m = std::max(m, margin[k]);
   double sum = 0.0;
-  for (uint32_t k = 0; k < K; ++k) sum += std::exp(F[k] - m);
+  for (uint32_t k = 0; k < n_outputs; ++k) sum += std::exp(margin[k] - m);
   const double lse = m + std::log(sum);
   loss = lse;
-  for (uint32_t k = 0; k < K; ++k) {
-    loss -= y[k] * F[k];
-    const double p = std::exp(F[k] - lse);
+  for (uint32_t k = 0; k < n_outputs; ++k) {
+    loss -= y[k] * margin[k];
+    const double p = std::exp(margin[k] - lse);
     g[k] = p - y[k];
     h[k] = p * (1.0 - p);
   }
@@ -52,20 +52,20 @@ namespace {
 /// loss and reports whether the loop continues.
 class FitLoop {
  public:
-  FitLoop(const StopRule& stop, std::span<const double> theta, double J_start)
-      : stop_(stop), last_J_(J_start), best_J_(J_start) {
+  FitLoop(const StopRule& stop, std::span<const double> theta, double objective_start)
+      : stop_(stop), last_objective_(objective_start), best_objective_(objective_start) {
     if (stop_.use_holdout) best_theta_.assign(theta.begin(), theta.end());
   }
 
-  /// Records one finished iteration: objective `J` (started at `J_before`) and
+  /// Records one finished iteration: `objective` (started at `objective_before`) and
   /// holdout loss `hold` (ignored without a holdout). Returns false to stop.
-  bool step(std::span<const double> theta, double J_before, double J, double hold) {
+  bool step(std::span<const double> theta, double objective_before, double objective, double hold) {
     ++iters_;
-    last_J_ = J;
+    last_objective_ = objective;
     if (stop_.use_holdout) {
       if (hold < best_hold_) {
         best_hold_ = hold;
-        best_J_ = J;
+        best_objective_ = objective;
         best_theta_.assign(theta.begin(), theta.end());
         no_improve_ = 0;
       } else {
@@ -75,8 +75,8 @@ class FitLoop {
     // Converged on a small decrease. An increase (Adam can overshoot) is not
     // convergence: the loop keeps going. TreeNewton and backtracking GD never
     // increase J, so for them this is the plain relative-drop test.
-    const double drop = J_before - J;
-    if (drop >= 0.0 && drop <= stop_.tol * std::max(1.0, std::fabs(J))) {
+    const double drop = objective_before - objective;
+    if (drop >= 0.0 && drop <= stop_.tol * std::max(1.0, std::fabs(objective))) {
       converged_ = true;
       return false;
     }
@@ -93,10 +93,10 @@ class FitLoop {
   /// one so `max_iter = 0` runs none.
   bool running() const { return iters_ < stop_.max_iter; }
 
-  FitReport report(double J_start) const {
+  FitReport report(double objective_start) const {
     FitReport r;
-    r.objective_start = J_start;
-    r.objective = stop_.use_holdout ? best_J_ : last_J_;
+    r.objective_start = objective_start;
+    r.objective = stop_.use_holdout ? best_objective_ : last_objective_;
     r.holdout_loss = stop_.use_holdout ? best_hold_ : std::numeric_limits<double>::quiet_NaN();
     r.iterations = iters_;
     r.converged = converged_;
@@ -105,8 +105,8 @@ class FitLoop {
 
  private:
   StopRule stop_;
-  double last_J_;
-  double best_J_;
+  double last_objective_;
+  double best_objective_;
   double best_hold_ = std::numeric_limits<double>::infinity();
   std::vector<double> best_theta_;
   int iters_ = 0;
@@ -117,17 +117,17 @@ class FitLoop {
 /// The holdout's mean weighted loss (no penalty) at `theta`.
 template <class Loss>
 double holdout_loss(const FitData& f, std::span<const double> theta) {
-  const uint32_t K = f.K, T = f.n_trees;
+  const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
   const FitObservations& r = f.hold;
-  std::vector<double> F(K), g(K), h(K);
+  std::vector<double> margin(n_outputs), g(n_outputs), h(n_outputs);
   double sum = 0.0;
   for (size_t i = 0; i < r.n; ++i) {
-    margin_from_theta(f, &r.leaf[i * T], theta.data(), F.data());
+    margin_from_theta(f, &r.leaf[i * T], theta.data(), margin.data());
     double l;
-    Loss::eval(F.data(), &r.y[i * K], K, l, g.data(), h.data());
+    Loss::eval(margin.data(), &r.y[i * n_outputs], n_outputs, l, g.data(), h.data());
     sum += r.weight[i] * l;
   }
-  return sum / r.S;
+  return sum / r.weight_sum;
 }
 
 /// The holdout loss the stop rule needs after an iteration (0 without a holdout).
@@ -145,59 +145,59 @@ double hold_for_stop(const FitData& f, std::span<const double> theta) {
 /// sums. So a block step evaluates the loss once per observation (plus once per halving).
 template <class Loss>
 FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
-  const uint32_t K = f.K, T = f.n_trees;
+  const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
   const FitObservations& r = f.train;
   const size_t n = r.n;
   const std::vector<uint8_t>& leaf = r.leaf;
   const std::vector<double>& y = r.y;
   const std::vector<double>& s = r.weight;
-  const double S = r.S;
+  const double weight_sum = r.weight_sum;
 
   // F: the margins; g, h: the loss derivatives at F. trial_g, trial_h: the
   // derivatives at the margins of the last data_loss call.
-  std::vector<double> F(n * K), Fc(K), g(n * K), h(n * K), trial_g(n * K), trial_h(n * K);
-  for (size_t i = 0; i < n; ++i) margin_from_theta(f, &leaf[i * T], theta.data(), &F[i * K]);
+  std::vector<double> margin(n * n_outputs), Fc(n_outputs), g(n * n_outputs), h(n * n_outputs), trial_g(n * n_outputs), trial_h(n * n_outputs);
+  for (size_t i = 0; i < n; ++i) margin_from_theta(f, &leaf[i * T], theta.data(), &margin[i * n_outputs]);
   // Mean weighted loss with the margins moved by c * step[slot(i) + k].
   const auto data_loss = [&](const auto& slot, const std::vector<double>& step, double c) {
     double sum = 0.0;
     for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < K; ++k) Fc[k] = F[i * K + k] + c * step[slot(i) + k];
+      for (uint32_t k = 0; k < n_outputs; ++k) Fc[k] = margin[i * n_outputs + k] + c * step[slot(i) + k];
       double l;
-      Loss::eval(Fc.data(), &y[i * K], K, l, &trial_g[i * K], &trial_h[i * K]);
+      Loss::eval(Fc.data(), &y[i * n_outputs], n_outputs, l, &trial_g[i * n_outputs], &trial_h[i * n_outputs]);
       sum += s[i] * l;
     }
-    return sum / S;
+    return sum / weight_sum;
   };
-  const std::vector<double> no_step(K, 0.0);
+  const std::vector<double> no_step(n_outputs, 0.0);
   double data = data_loss([](size_t) { return size_t{0}; }, no_step, 0.0);
   g.swap(trial_g);
   h.swap(trial_h);
   double pen = penalty(f, theta);
-  const double J_start = data + pen;
-  double J = J_start;
-  FitLoop loop(f.stop, theta, J_start);
-  std::vector<double> G, H, step;  // of one block, reused across blocks
+  const double objective_start = data + pen;
+  double objective = objective_start;
+  FitLoop loop(f.stop, theta, objective_start);
+  std::vector<double> grad, curv, step;  // of one block, reused across blocks
 
   while (loop.running()) {
-    const double J_before = J;
+    const double objective_before = objective;
     for (uint32_t b = 0; b <= T; ++b) {
       const bool is_bias = b == T;
       const size_t off = is_bias ? f.total : f.leaf_begin[b];
-      const size_t len = is_bias ? K : f.leaf_begin[b + 1] - f.leaf_begin[b];
-      const auto slot = [&](size_t i) { return is_bias ? size_t{0} : size_t{leaf[i * T + b]} * K; };
-      G.assign(len, 0.0);
-      H.assign(len, 0.0);
+      const size_t len = is_bias ? n_outputs : f.leaf_begin[b + 1] - f.leaf_begin[b];
+      const auto slot = [&](size_t i) { return is_bias ? size_t{0} : size_t{leaf[i * T + b]} * n_outputs; };
+      grad.assign(len, 0.0);
+      curv.assign(len, 0.0);
       for (size_t i = 0; i < n; ++i) {
-        for (uint32_t k = 0; k < K; ++k) {
-          G[slot(i) + k] += s[i] * g[i * K + k];
-          H[slot(i) + k] += s[i] * h[i * K + k];
+        for (uint32_t k = 0; k < n_outputs; ++k) {
+          grad[slot(i) + k] += s[i] * g[i * n_outputs + k];
+          curv[slot(i) + k] += s[i] * h[i * n_outputs + k];
         }
       }
       const double lam = is_bias ? 0.0 : f.lambda;
       step.resize(len);
       for (size_t j = 0; j < len; ++j) {
-        const double Gj = G[j] / S + lam * (is_bias ? 0.0 : theta[off + j] - f.anchor[off + j]);
-        const double Hj = H[j] / S + lam;
+        const double Gj = grad[j] / weight_sum + lam * (is_bias ? 0.0 : theta[off + j] - f.anchor[off + j]);
+        const double Hj = curv[j] / weight_sum + lam;
         step[j] = Hj != 0.0 ? -Gj / Hj : 0.0;
       }
       for (int bt = 0; bt <= (Loss::line_search ? 10 : 0); ++bt) {
@@ -212,7 +212,7 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
         if (!Loss::line_search || data_c + pen_c <= data + pen) {
           for (size_t j = 0; j < len; ++j) theta[off + j] += c * step[j];
           for (size_t i = 0; i < n; ++i) {
-            for (uint32_t k = 0; k < K; ++k) F[i * K + k] += c * step[slot(i) + k];
+            for (uint32_t k = 0; k < n_outputs; ++k) margin[i * n_outputs + k] += c * step[slot(i) + k];
           }
           g.swap(trial_g);
           h.swap(trial_h);
@@ -222,11 +222,11 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
         }
       }
     }
-    J = data + pen;
-    if (!loop.step(theta, J_before, J, hold_for_stop<Loss>(f, theta))) break;
+    objective = data + pen;
+    if (!loop.step(theta, objective_before, objective, hold_for_stop<Loss>(f, theta))) break;
   }
   loop.restore_best(theta);
-  return loop.report(J_start);
+  return loop.report(objective_start);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,26 +240,26 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
 template <class Loss, class Iteration>
 FitReport pass_loop(const FitData& f, std::vector<double>& theta, Iteration iteration) {
   PassSums sums = pass<Loss>(f, theta);
-  const double J_start = objective(f, sums, theta);
-  double J = J_start;
-  FitLoop loop(f.stop, theta, J_start);
+  const double objective_start = objective_at(f, sums, theta);
+  double objective = objective_start;
+  FitLoop loop(f.stop, theta, objective_start);
   while (loop.running()) {
-    const double J_before = J;
-    J = iteration(sums, J_before);
-    if (!loop.step(theta, J_before, J, hold_for_stop<Loss>(f, theta))) break;
+    const double objective_before = objective;
+    objective = iteration(sums, objective_before);
+    if (!loop.step(theta, objective_before, objective, hold_for_stop<Loss>(f, theta))) break;
   }
   loop.restore_best(theta);
-  return loop.report(J_start);
+  return loop.report(objective_start);
 }
 
 /// The gradient of J from the pass sums `s` (leaf values and bias).
 std::vector<double> gradient(const FitData& f, const PassSums& s, std::span<const double> theta) {
-  std::vector<double> G(f.total + f.K);
-  for (size_t j = 0; j < G.size(); ++j) {
-    double H;  // unused: gradient descent and Adam need only the gradient
-    grad_curv(f, s, theta, j, G[j], H);
+  std::vector<double> grad(f.total + f.n_outputs);
+  for (size_t j = 0; j < grad.size(); ++j) {
+    double curv;  // unused: gradient descent and Adam need only the gradient
+    grad_curv(f, s, theta, j, grad[j], curv);
   }
-  return G;
+  return grad;
 }
 
 /// GradientDescent: theta <- theta - eta*G with backtracking (start at eta,
@@ -268,21 +268,21 @@ std::vector<double> gradient(const FitData& f, const PassSums& s, std::span<cons
 template <class Loss>
 FitReport gradient_descent(const FitData& f, std::vector<double>& theta, double lr) {
   double eta = lr > 0.0 ? lr : 1.0;
-  return pass_loop<Loss>(f, theta, [&](PassSums& sums, double J) {
-    const std::vector<double> G = gradient(f, sums, theta);
+  return pass_loop<Loss>(f, theta, [&](PassSums& sums, double objective) {
+    const std::vector<double> grad = gradient(f, sums, theta);
     for (int bt = 0; bt <= 30; ++bt, eta *= 0.5) {
       std::vector<double> trial(theta.size());
-      for (size_t j = 0; j < trial.size(); ++j) trial[j] = theta[j] - eta * G[j];
+      for (size_t j = 0; j < trial.size(); ++j) trial[j] = theta[j] - eta * grad[j];
       PassSums ts = pass<Loss>(f, trial);
-      const double Jt = objective(f, ts, trial);
-      if (Jt <= J) {
+      const double Jt = objective_at(f, ts, trial);
+      if (Jt <= objective) {
         theta = std::move(trial);
         sums = std::move(ts);
         eta *= 2.0;
         return Jt;
       }
     }
-    return J;  // no step: the drop is 0, so the loop counts it as converged
+    return objective;  // no step: the drop is 0, so the loop counts it as converged
   });
 }
 
@@ -291,7 +291,7 @@ FitReport gradient_descent(const FitData& f, std::vector<double>& theta, double 
 /// next lambda of a path, or `update`) continues where this one ended.
 template <class Loss>
 FitReport adam(const FitData& f, std::vector<double>& theta, double lr, AdamState& st) {
-  const size_t P = f.total + f.K;
+  const size_t P = f.total + f.n_outputs;
   if (st.m.size() != P || st.v.size() != P) {  // no usable state: start fresh
     st.m.assign(P, 0.0);
     st.v.assign(P, 0.0);
@@ -300,17 +300,17 @@ FitReport adam(const FitData& f, std::vector<double>& theta, double lr, AdamStat
   const double eta = lr > 0.0 ? lr : 0.01;
   const double b1 = 0.9, b2 = 0.999, eps = 1e-8;
   return pass_loop<Loss>(f, theta, [&](PassSums& sums, double) {
-    const std::vector<double> G = gradient(f, sums, theta);
+    const std::vector<double> grad = gradient(f, sums, theta);
     ++st.t;
     const double c1 = 1.0 - std::pow(b1, static_cast<double>(st.t));
     const double c2 = 1.0 - std::pow(b2, static_cast<double>(st.t));
     for (size_t j = 0; j < P; ++j) {
-      st.m[j] = b1 * st.m[j] + (1.0 - b1) * G[j];
-      st.v[j] = b2 * st.v[j] + (1.0 - b2) * G[j] * G[j];
+      st.m[j] = b1 * st.m[j] + (1.0 - b1) * grad[j];
+      st.v[j] = b2 * st.v[j] + (1.0 - b2) * grad[j] * grad[j];
       theta[j] -= eta * (st.m[j] / c1) / (std::sqrt(st.v[j] / c2) + eps);
     }
     sums = pass<Loss>(f, theta);
-    return objective(f, sums, theta);
+    return objective_at(f, sums, theta);
   });
 }
 
@@ -329,11 +329,11 @@ FitReport run_optimizer(Task task, OptimizerKind optimizer, double learning_rate
   return with_loss(task, [&](auto loss) {
     using Loss = decltype(loss);
     switch (optimizer) {
-      case OptimizerKind::Adam:
+      case OptimizerKind::adam:
         return adam<Loss>(d, theta, learning_rate, adam_state);
-      case OptimizerKind::GradientDescent:
+      case OptimizerKind::gradient_descent:
         return gradient_descent<Loss>(d, theta, learning_rate);
-      case OptimizerKind::TreeNewton:
+      case OptimizerKind::tree_newton:
         break;
     }
     return tree_newton<Loss>(d, theta);
@@ -341,7 +341,7 @@ FitReport run_optimizer(Task task, OptimizerKind optimizer, double learning_rate
 }
 
 /// The path stops after this many lambdas in a row without a better holdout loss.
-constexpr int kPathPatience = 2;
+constexpr int path_patience = 2;
 
 }  // namespace
 
@@ -355,15 +355,15 @@ FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::ve
   StopRule stop = options.stop;
   std::vector<double> lambdas;
   switch (options.strategy) {
-    case Strategy::Fixed:
+    case Strategy::fixed:
       lambdas = {options.lambda};
       break;
-    case Strategy::Path:
+    case Strategy::path:
       BW_CHECK(has_hold, "the path strategy needs a holdout");
       stop.use_holdout = false;  // the path compares the runs itself, on the holdout
       lambdas = {1e2, 1e1, 1.0, 1e-1, 1e-2, 1e-3, 1e-4};
       break;
-    case Strategy::EarlyStop:
+    case Strategy::early_stop:
       BW_CHECK(has_hold, "the early_stop strategy needs a holdout");
       stop.use_holdout = true;
       lambdas = {options.lambda};
@@ -397,7 +397,7 @@ FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::ve
       no_improve = 0;
     } else {
       ++no_improve;
-      if (options.strategy == Strategy::Path && no_improve >= kPathPatience) break;
+      if (options.strategy == Strategy::path && no_improve >= path_patience) break;
     }
   }
 

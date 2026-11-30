@@ -53,7 +53,7 @@ bool neon_available() { return true; }  // part of every AArch64 CPU
 #endif
 
 // Fastest first; the last entry is always available.
-const Backend kBackends[] = {
+const Backend backends[] = {
 #if defined(BOXWOOD_SIMD_x86)
     {"avx512_vbmi", avx512_vbmi_available, 64, avx512_vbmi::encode, avx512_vbmi::accumulate,
      avx512_vbmi::leaf_index},
@@ -69,16 +69,16 @@ const Backend kBackends[] = {
 
 const Backend& best_backend() {
   static const Backend& best = [] {
-    for (const Backend& b : kBackends) {
+    for (const Backend& b : backends) {
       if (b.available()) return b;
     }
-    return kBackends[0];  // unreachable: the last backend is always available
+    return backends[0];  // unreachable: the last backend is always available
   }();
   return best;
 }
 
 const Backend* find_backend(std::string_view name) {
-  for (const Backend& b : kBackends) {
+  for (const Backend& b : backends) {
     if (name == b.name) return b.available() ? &b : nullptr;
   }
   return nullptr;
@@ -86,7 +86,7 @@ const Backend* find_backend(std::string_view name) {
 
 std::vector<std::string> available_backends() {
   std::vector<std::string> out;
-  for (const Backend& b : kBackends) {
+  for (const Backend& b : backends) {
     if (b.available()) out.push_back(b.name);
   }
   return out;

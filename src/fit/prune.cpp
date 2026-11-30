@@ -39,7 +39,7 @@ std::vector<double> from_level_basis(std::span<const double> u, uint32_t k) {
 }
 
 std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, const LevelCost& cost,
-                                    uint64_t B) {
+                                    uint64_t budget) {
   struct Seg {
     double slope;
     uint32_t tree;
@@ -71,7 +71,7 @@ std::vector<uint32_t> choose_levels(const std::vector<std::vector<double>>& g, c
   std::stable_sort(segs.begin(), segs.end(),
                   [](const Seg& x, const Seg& y) { return x.slope > y.slope; });
   std::vector<uint32_t> k(g.size(), 0);
-  uint64_t rem = B;
+  uint64_t rem = budget;
   for (const Seg& s : segs) {
     if (s.cost > rem) break;
     rem -= s.cost;
@@ -88,24 +88,24 @@ namespace {
 /// levels choose_levels picked for the current u and zeroes the rest.
 template <class Loss>
 PruneResult iht(const FitData& f, std::vector<double> bias, const LevelCost& cost, uint64_t budget) {
-  const uint32_t K = f.K, T = f.n_trees;
+  const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
   std::vector<uint32_t> depth(T);
   std::vector<size_t> begin(T + 1, 0);  // tree block starts in u
   for (uint32_t t = 0; t < T; ++t) {
-    const size_t leaves = (f.leaf_begin[t + 1] - f.leaf_begin[t]) / K;  // 2^d
+    const size_t leaves = (f.leaf_begin[t + 1] - f.leaf_begin[t]) / n_outputs;  // 2^d
     depth[t] = static_cast<uint32_t>(std::bit_width(leaves) - 1);
-    begin[t + 1] = begin[t] + (2 * leaves - 1) * K;
+    begin[t + 1] = begin[t] + (2 * leaves - 1) * n_outputs;
   }
 
   // u_start: the anchor in the level basis, per tree and output.
   std::vector<double> u(begin[T], 0.0);
   for (uint32_t t = 0; t < T; ++t) {
     const size_t L = size_t{1} << depth[t];
-    for (uint32_t k = 0; k < K; ++k) {
+    for (uint32_t k = 0; k < n_outputs; ++k) {
       std::vector<double> w(L);
-      for (size_t j = 0; j < L; ++j) w[j] = f.anchor[f.leaf_begin[t] + j * K + k];
+      for (size_t j = 0; j < L; ++j) w[j] = f.anchor[f.leaf_begin[t] + j * n_outputs + k];
       const std::vector<double> ub = to_level_basis(w);
-      for (size_t i = 0; i < ub.size(); ++i) u[begin[t] + i * K + k] = ub[i];
+      for (size_t i = 0; i < ub.size(); ++i) u[begin[t] + i * n_outputs + k] = ub[i];
     }
   }
 
@@ -115,8 +115,8 @@ PruneResult iht(const FitData& f, std::vector<double> bias, const LevelCost& cos
     for (uint32_t t = 0; t < T; ++t) {
       g[t].assign(depth[t] + 1, 0.0);
       for (uint32_t l = 1; l <= depth[t]; ++l) {
-        const size_t base = begin[t] + ((size_t{1} << l) - 1) * K;
-        const size_t cnt = (size_t{1} << l) * K;
+        const size_t base = begin[t] + ((size_t{1} << l) - 1) * n_outputs;
+        const size_t cnt = (size_t{1} << l) * n_outputs;
         double s = 0.0;
         for (size_t i = 0; i < cnt; ++i) s += uu[base + i] * uu[base + i];
         g[t][l] = g[t][l - 1] + s;
@@ -125,76 +125,76 @@ PruneResult iht(const FitData& f, std::vector<double> bias, const LevelCost& cos
     const std::vector<uint32_t> lv = choose_levels(g, cost, budget);
     for (uint32_t t = 0; t < T; ++t)
       for (uint32_t l = lv[t] + 1; l <= depth[t]; ++l)
-        std::fill(uu.begin() + begin[t] + ((size_t{1} << l) - 1) * K,
-                  uu.begin() + begin[t] + ((size_t{1} << (l + 1)) - 1) * K, 0.0);
+        std::fill(uu.begin() + begin[t] + ((size_t{1} << l) - 1) * n_outputs,
+                  uu.begin() + begin[t] + ((size_t{1} << (l + 1)) - 1) * n_outputs, 0.0);
     return lv;
   };
 
   // J and its gradient in the level basis and the bias, from one pass.
   auto eval = [&](const std::vector<double>& uu, const std::vector<double>& bb,
                  std::vector<double>& gu, std::vector<double>& gb) {
-    std::vector<double> theta(f.total + K);
+    std::vector<double> theta(f.total + n_outputs);
     for (uint32_t t = 0; t < T; ++t) {
       const size_t nodes = (size_t{2} << depth[t]) - 1;
-      for (uint32_t k = 0; k < K; ++k) {
+      for (uint32_t k = 0; k < n_outputs; ++k) {
         std::vector<double> ub(nodes);
-        for (size_t i = 0; i < nodes; ++i) ub[i] = uu[begin[t] + i * K + k];
+        for (size_t i = 0; i < nodes; ++i) ub[i] = uu[begin[t] + i * n_outputs + k];
         const std::vector<double> w = from_level_basis(ub, depth[t]);
-        for (size_t j = 0; j < w.size(); ++j) theta[f.leaf_begin[t] + j * K + k] = w[j];
+        for (size_t j = 0; j < w.size(); ++j) theta[f.leaf_begin[t] + j * n_outputs + k] = w[j];
       }
     }
-    for (uint32_t k = 0; k < K; ++k) theta[f.total + k] = bb[k];
+    for (uint32_t k = 0; k < n_outputs; ++k) theta[f.total + k] = bb[k];
     const PassSums sums = pass<Loss>(f, theta);
     // dJ/du_l(p) = the sum of dJ/dw_j over the leaves j with j mod 2^l = p:
     // start at the leaves, add each node's sum into its parent.
     std::fill(gu.begin(), gu.end(), 0.0);
     for (uint32_t t = 0; t < T; ++t) {
       const uint32_t d = depth[t];
-      const size_t L = size_t{1} << d, lbase = begin[t] + (L - 1) * K;
-      for (size_t j = 0; j < L * K; ++j) {
-        double G, H;
-        grad_curv(f, sums, theta, f.leaf_begin[t] + j, G, H);
-        gu[lbase + j] = G;
+      const size_t L = size_t{1} << d, lbase = begin[t] + (L - 1) * n_outputs;
+      for (size_t j = 0; j < L * n_outputs; ++j) {
+        double grad, curv;
+        grad_curv(f, sums, theta, f.leaf_begin[t] + j, grad, curv);
+        gu[lbase + j] = grad;
       }
       for (uint32_t l = d; l >= 1; --l) {
-        const size_t base = begin[t] + ((size_t{1} << l) - 1) * K;
-        const size_t pbase = begin[t] + ((size_t{1} << (l - 1)) - 1) * K;
+        const size_t base = begin[t] + ((size_t{1} << l) - 1) * n_outputs;
+        const size_t pbase = begin[t] + ((size_t{1} << (l - 1)) - 1) * n_outputs;
         const size_t half = size_t{1} << (l - 1);
         for (size_t p = 0; p < half; ++p)
-          for (uint32_t k = 0; k < K; ++k)
-            gu[pbase + p * K + k] += gu[base + p * K + k] + gu[base + (p + half) * K + k];
+          for (uint32_t k = 0; k < n_outputs; ++k)
+            gu[pbase + p * n_outputs + k] += gu[base + p * n_outputs + k] + gu[base + (p + half) * n_outputs + k];
       }
     }
-    for (uint32_t k = 0; k < K; ++k) gb[k] = sums.g[f.total + k] / sums.S;
-    return objective(f, sums, theta);
+    for (uint32_t k = 0; k < n_outputs; ++k) gb[k] = sums.g[f.total + k] / sums.weight_sum;
+    return objective_at(f, sums, theta);
   };
 
   std::vector<uint32_t> levels = project(u);
-  std::vector<double> gu(u.size()), gb(K), trial_u(u.size()), trial_b(K), tgu(u.size()), tgb(K);
-  double J = eval(u, bias, gu, gb);
+  std::vector<double> gu(u.size()), gb(n_outputs), trial_u(u.size()), trial_b(n_outputs), tgu(u.size()), tgb(n_outputs);
+  double objective = eval(u, bias, gu, gb);
   double eta = 1.0;
   for (int it = 0; it < f.stop.max_iter; ++it) {
-    const double J_before = J;
+    const double objective_before = objective;
     const std::vector<uint32_t> levels_before = levels;
     for (int bt = 0; bt <= 30; ++bt) {
       for (size_t j = 0; j < u.size(); ++j) trial_u[j] = u[j] - eta * gu[j];
-      for (uint32_t k = 0; k < K; ++k) trial_b[k] = bias[k] - eta * gb[k];
+      for (uint32_t k = 0; k < n_outputs; ++k) trial_b[k] = bias[k] - eta * gb[k];
       std::vector<uint32_t> trial_levels = project(trial_u);
       const double Jt = eval(trial_u, trial_b, tgu, tgb);
-      if (Jt <= J_before) {
+      if (Jt <= objective_before) {
         u.swap(trial_u);  // swap, not move: the trial buffers stay sized for the next round
         bias.swap(trial_b);
         levels.swap(trial_levels);
         gu.swap(tgu);
         gb.swap(tgb);
-        J = Jt;
+        objective = Jt;
         eta *= 2.0;
         break;
       }
       eta *= 0.5;
     }
-    const double drop = J_before - J;
-    if (levels == levels_before && drop <= f.stop.tol * std::max(1.0, std::fabs(J))) break;
+    const double drop = objective_before - objective;
+    if (levels == levels_before && drop <= f.stop.tol * std::max(1.0, std::fabs(objective))) break;
   }
   return PruneResult{std::move(u), std::move(levels), std::move(bias)};
 }

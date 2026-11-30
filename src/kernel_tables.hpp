@@ -24,8 +24,8 @@ std::vector<uint32_t> prefix_sums(size_t n, Size size) {
 /// arrays and never changed afterwards, so the copies of an ensemble share one
 /// instance; a change of the model builds new tables.
 struct KernelTables {
-  /// Builds the tables of `e` from its stored arrays.
-  explicit KernelTables(const ObliviousTreeEnsemble& e);
+  /// Builds the tables of `ensemble` from its stored arrays.
+  explicit KernelTables(const ObliviousTreeEnsemble& ensemble);
 
   // Prefix sums.
   std::vector<uint32_t> border_begin;        // F + 1, into the borders
@@ -42,7 +42,7 @@ struct KernelTables {
   std::vector<uint64_t> table_empty_key;      // Q: a value that is not a key of the table
   std::vector<uint32_t> table_ctr_begin;      // Q + 1, into table_ctrs
   std::vector<uint32_t> table_ctrs;           // the CTRs, grouped by table
-  std::vector<uint32_t> table_order;          // Q: the hashing order of the tables (see OTEView)
+  std::vector<uint32_t> table_order;          // Q: the hashing order of the tables (see OteView)
   std::vector<uint32_t> table_shared;         // Q: elements shared with the table before in that order
   std::vector<uint8_t> ctr_slot_codes;        // per CTR: the code of each slot of its table
   std::vector<uint32_t> ctr_slot_code_begin;  // R + 1, into ctr_slot_codes
@@ -52,7 +52,7 @@ struct KernelTables {
   std::vector<uint8_t> cond_kind;
   std::vector<uint8_t> cond_arg;
   std::vector<uint32_t> split_cond;
-  // The splits in 8 slots per tree (see OTEView::slot_feature).
+  // The splits in 8 slots per tree (see OteView::slot_feature).
   std::vector<uint8_t> slot_feature;
   std::vector<uint8_t> slot_arg;
   std::vector<uint64_t> slot_eq;
@@ -68,17 +68,17 @@ struct KernelTables {
   std::vector<int8_t> leaves_q_by_output;  // Int8
   std::vector<uint32_t> leaf_out_begin;    // T*K + 1, into either table
 
-  // Int8: each tree's multiplier and each block's unit (see OTEView).
+  // Int8: each tree's multiplier and each block's unit (see OteView).
   std::vector<uint8_t> tree_mult;
   std::vector<double> block_unit;
 
  private:
   /// The distinct split conditions, each split's condition, and the slots of
   /// the single-observation kernels (needs split_begin).
-  void build_split_conditions(const ObliviousTreeEnsemble& e);
+  void build_split_conditions(const ObliviousTreeEnsemble& ensemble);
   /// The hash tables of the CTR tables and each CTR's codes by slot, from the
   /// stored keys and codes (needs proj_elem_begin).
-  void build_ctr_hash_tables(const ObliviousTreeEnsemble& e);
+  void build_ctr_hash_tables(const ObliviousTreeEnsemble& ensemble);
 };
 
 }  // namespace boxwood

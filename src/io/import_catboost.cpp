@@ -77,12 +77,12 @@ struct ProjElem {
 /// A canonical byte string of a projection's elements, for sharing projections.
 std::string projection_key(const std::vector<ProjElem>& elems) {
   std::string key;
-  for (const ProjElem& e : elems) {
-    key.push_back(static_cast<char>(e.kind));
-    key.append(reinterpret_cast<const char*>(&e.column), sizeof(e.column));
-    key.append(reinterpret_cast<const char*>(&e.border), sizeof(e.border));
-    key.push_back(static_cast<char>(e.nan_high));
-    key.append(reinterpret_cast<const char*>(&e.value), sizeof(e.value));
+  for (const ProjElem& elem : elems) {
+    key.push_back(static_cast<char>(elem.kind));
+    key.append(reinterpret_cast<const char*>(&elem.column), sizeof(elem.column));
+    key.append(reinterpret_cast<const char*>(&elem.border), sizeof(elem.border));
+    key.push_back(static_cast<char>(elem.nan_high));
+    key.append(reinterpret_cast<const char*>(&elem.value), sizeof(elem.value));
   }
   return key;
 }
@@ -99,25 +99,25 @@ std::vector<ProjElem> projection_elems(const Json& ctr, uint32_t n_numeric, uint
       const std::string& ce = el.at("combination_element").as_string();
       const bool cat_value = ce == "cat_feature_value";
       if ((pass == 0) != cat_value) continue;
-      ProjElem e;
+      ProjElem elem;
       if (cat_value) {
-        e.kind = 0;
-        e.column = static_cast<uint32_t>(el.at("cat_feature_index").as_double());
-        BW_CHECK(e.column < n_categorical, "CTR element references an unknown categorical feature");
+        elem.kind = 0;
+        elem.column = static_cast<uint32_t>(el.at("cat_feature_index").as_double());
+        BW_CHECK(elem.column < n_categorical, "CTR element references an unknown categorical feature");
       } else if (ce == "float_feature") {
-        e.kind = 1;
-        e.column = static_cast<uint32_t>(el.at("float_feature_index").as_double());
-        BW_CHECK(e.column < n_numeric, "CTR element references an unknown float feature");
-        e.border = static_cast<float>(el.at("border").as_double());
-        e.nan_high = nan_of[e.column];
+        elem.kind = 1;
+        elem.column = static_cast<uint32_t>(el.at("float_feature_index").as_double());
+        BW_CHECK(elem.column < n_numeric, "CTR element references an unknown float feature");
+        elem.border = static_cast<float>(el.at("border").as_double());
+        elem.nan_high = nan_of[elem.column];
       } else {
         BW_CHECK(ce == "cat_feature_exact_value", "unknown combination_element: " + ce);
-        e.kind = 2;
-        e.column = static_cast<uint32_t>(el.at("cat_feature_index").as_double());
-        BW_CHECK(e.column < n_categorical, "CTR element references an unknown categorical feature");
-        e.value = static_cast<int32_t>(el.at("value").as_double());
+        elem.kind = 2;
+        elem.column = static_cast<uint32_t>(el.at("cat_feature_index").as_double());
+        BW_CHECK(elem.column < n_categorical, "CTR element references an unknown categorical feature");
+        elem.value = static_cast<int32_t>(el.at("value").as_double());
       }
-      elems.push_back(e);
+      elems.push_back(elem);
     }
   }
   return elems;
@@ -127,15 +127,15 @@ std::vector<ProjElem> projection_elems(const Json& ctr, uint32_t n_numeric, uint
 
 ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view json) {
   const Json root = parse_json(json);
-  ObliviousTreeEnsemble e;
+  ObliviousTreeEnsemble ensemble;
 
   const std::string& loss = root.at("model_info").at("params").at("loss_function").at("type").as_string();
   if (loss == "RMSE") {
-    e.task_ = Task::Regression;
+    ensemble.task_ = Task::regression;
   } else if (loss == "Logloss" || loss == "CrossEntropy") {
-    e.task_ = Task::Binary;
+    ensemble.task_ = Task::binary;
   } else if (loss == "MultiClass") {
-    e.task_ = Task::Multiclass;
+    ensemble.task_ = Task::multiclass;
   } else {
     BW_CHECK(false, "unsupported loss_function: " + loss);
   }
@@ -144,51 +144,51 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
   BW_CHECK(sb.size() == 2, "scale_and_bias must hold [scale, bias]");
   const double scale = sb[0].as_double();
   const Json& bias_json = sb[1];
-  e.K_ = static_cast<uint32_t>(bias_json.size());
-  BW_CHECK(e.K_ >= 1, "scale_and_bias[1] must not be empty");
-  BW_CHECK(e.task_ == Task::Multiclass || e.K_ == 1, "K must be 1 for regression and binary");
-  e.bias_.reserve(e.K_);
-  for (uint32_t k = 0; k < e.K_; ++k) e.bias_.push_back(bias_json[k].as_double());
+  ensemble.n_outputs_ = static_cast<uint32_t>(bias_json.size());
+  BW_CHECK(ensemble.n_outputs_ >= 1, "scale_and_bias[1] must not be empty");
+  BW_CHECK(ensemble.task_ == Task::multiclass || ensemble.n_outputs_ == 1, "K must be 1 for regression and binary");
+  ensemble.bias_.reserve(ensemble.n_outputs_);
+  for (uint32_t k = 0; k < ensemble.n_outputs_; ++k) ensemble.bias_.push_back(bias_json[k].as_double());
 
   const Json& fi = root.at("features_info");
 
   // Numeric features: one numeric split feature per float feature with borders.
   const Json* ff = fi.find("float_features");  // missing when the model has no float features
-  e.n_numeric_ = ff != nullptr ? static_cast<uint32_t>(ff->size()) : 0;
-  std::vector<uint8_t> nan_of(e.n_numeric_, 0);  // per float feature, for CTR elements
-  std::vector<int32_t> split_of(e.n_numeric_, -1);
-  for (uint32_t i = 0; i < e.n_numeric_; ++i) {
+  ensemble.n_numeric_ = ff != nullptr ? static_cast<uint32_t>(ff->size()) : 0;
+  std::vector<uint8_t> nan_of(ensemble.n_numeric_, 0);  // per float feature, for CTR elements
+  std::vector<int32_t> split_of(ensemble.n_numeric_, -1);
+  for (uint32_t i = 0; i < ensemble.n_numeric_; ++i) {
     const Json& f = (*ff)[i];
-    e.numeric_flat_index_.push_back(static_cast<uint32_t>(f.at("flat_feature_index").as_double()));
+    ensemble.numeric_flat_index_.push_back(static_cast<uint32_t>(f.at("flat_feature_index").as_double()));
     nan_of[i] = f.at("nan_value_treatment").as_string() == "AsTrue" ? 1 : 0;
     const Json* b = f.find("borders");
     if (b == nullptr || b->is_null() || b->size() == 0) continue;
     const size_t cnt = b->size();
     BW_CHECK(cnt <= 255, "float feature has more than 255 borders");
-    split_of[i] = static_cast<int32_t>(e.numeric_column_.size());
-    e.numeric_column_.push_back(i);
-    e.border_count_.push_back(static_cast<uint32_t>(cnt));
-    e.nan_high_.push_back(nan_of[i]);
-    for (size_t j = 0; j < cnt; ++j) e.borders_.push_back(static_cast<float>((*b)[j].as_double()));
+    split_of[i] = static_cast<int32_t>(ensemble.numeric_column_.size());
+    ensemble.numeric_column_.push_back(i);
+    ensemble.border_count_.push_back(static_cast<uint32_t>(cnt));
+    ensemble.nan_high_.push_back(nan_of[i]);
+    for (size_t j = 0; j < cnt; ++j) ensemble.borders_.push_back(static_cast<float>((*b)[j].as_double()));
   }
 
   // Categorical features: one one-hot split feature per feature that has values.
   const Json* cats = fi.find("categorical_features");
   const size_t C = cats != nullptr ? cats->size() : 0;
-  e.n_categorical_ = static_cast<uint32_t>(C);
+  ensemble.n_categorical_ = static_cast<uint32_t>(C);
   std::vector<int32_t> onehot_of(C, -1);
   for (size_t c = 0; c < C; ++c) {
     const Json& cf = (*cats)[c];
-    e.categorical_flat_index_.push_back(
+    ensemble.categorical_flat_index_.push_back(
         static_cast<uint32_t>(cf.at("flat_feature_index").as_double()));
     const Json* values = cf.find("values");
     if (values == nullptr || values->is_null() || values->size() == 0) continue;
     BW_CHECK(values->size() <= 255, "one-hot feature has more than 255 values");
-    onehot_of[c] = static_cast<int32_t>(e.onehot_column_.size());
-    e.onehot_column_.push_back(static_cast<uint32_t>(c));
-    e.onehot_count_.push_back(static_cast<uint8_t>(values->size()));
+    onehot_of[c] = static_cast<int32_t>(ensemble.onehot_column_.size());
+    ensemble.onehot_column_.push_back(static_cast<uint32_t>(c));
+    ensemble.onehot_count_.push_back(static_cast<uint8_t>(values->size()));
     for (const Json& hv : values->array) {
-      e.onehot_values_.push_back(static_cast<int32_t>(hv.as_double()));
+      ensemble.onehot_values_.push_back(static_cast<int32_t>(hv.as_double()));
     }
   }
 
@@ -202,21 +202,21 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
     std::vector<std::vector<CtrEntry>> tables;  // sorted entries, for the codes of later CTRs
     std::vector<double> counter_den_of;         // counter_denominator of each table
     for (const Json& ctr : ctrs->array) {
-      const std::vector<ProjElem> elems = projection_elems(ctr, e.n_numeric_, e.n_categorical_, nan_of);
+      const std::vector<ProjElem> elems = projection_elems(ctr, ensemble.n_numeric_, ensemble.n_categorical_, nan_of);
       const std::string pkey = projection_key(elems);
       uint32_t p;
       if (const auto it = proj_of.find(pkey); it != proj_of.end()) {
         p = it->second;
       } else {
-        p = static_cast<uint32_t>(e.proj_size_.size());
+        p = static_cast<uint32_t>(ensemble.proj_size_.size());
         proj_of.emplace(pkey, p);
-        e.proj_size_.push_back(static_cast<uint32_t>(elems.size()));
+        ensemble.proj_size_.push_back(static_cast<uint32_t>(elems.size()));
         for (const ProjElem& el : elems) {
-          e.elem_kind_.push_back(el.kind);
-          e.elem_column_.push_back(el.column);
-          e.elem_border_.push_back(el.border);
-          e.elem_nan_high_.push_back(el.nan_high);
-          e.elem_value_.push_back(el.value);
+          ensemble.elem_kind_.push_back(el.kind);
+          ensemble.elem_column_.push_back(el.column);
+          ensemble.elem_border_.push_back(el.border);
+          ensemble.elem_nan_high_.push_back(el.nan_high);
+          ensemble.elem_value_.push_back(el.value);
         }
       }
 
@@ -225,14 +225,14 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
       if (const auto it = table_of.find(ident); it != table_of.end()) {
         q = it->second;
       } else {
-        q = static_cast<uint32_t>(e.table_projection_.size());
+        q = static_cast<uint32_t>(ensemble.table_projection_.size());
         table_of.emplace(ident, q);
         const Json& table_json = ctr_data.at(ident);
         tables.push_back(parse_ctr_table(table_json));
         counter_den_of.push_back(table_json.at("counter_denominator").as_double());
-        e.table_projection_.push_back(p);
-        e.table_size_.push_back(static_cast<uint32_t>(tables.back().size()));
-        for (const CtrEntry& entry : tables.back()) e.table_keys_.push_back(entry.key);
+        ensemble.table_projection_.push_back(p);
+        ensemble.table_size_.push_back(static_cast<uint32_t>(tables.back().size()));
+        for (const CtrEntry& entry : tables.back()) ensemble.table_keys_.push_back(entry.key);
       }
 
       const std::string& kind = ctr.at("ctr_type").as_string();
@@ -259,30 +259,30 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
       };
       for (const CtrEntry& entry : tables[q]) {
         const auto [num, den] = counts_to_calc(kind, entry.stats, tbi, counter_den_of[q]);
-        e.ctr_codes_.push_back(code_of(num, den));
+        ensemble.ctr_codes_.push_back(code_of(num, den));
       }
       // A key without a bucket gets calc(0, 0); counters divide by the table's
       // denominator also then (CatBoost's predictor, not the format="cpp" export).
       const bool counter = kind == "Counter" || kind == "FeatureFreq";
-      e.ctr_default_code_.push_back(
+      ensemble.ctr_default_code_.push_back(
           code_of(0.0, counter ? counter_den_of[q] : 0.0));
-      e.ctr_table_.push_back(q);
+      ensemble.ctr_table_.push_back(q);
       ctr_borders.push_back(std::move(borders));
     }
   }
 
-  e.rebuild_derived();  // the tree loop looks features up through the prefix sums
+  ensemble.rebuild_derived();  // the tree loop looks features up through the prefix sums
 
   // An OnlineCtr split names its CTR only by split_index, a global numbering of
   // all binary splits: one index per border of each float feature, then one per
   // value of each one-hot feature, then one per border of each CTR.
   std::map<uint64_t, std::pair<uint32_t, uint32_t>> ctr_of_split;
-  uint64_t sidx = e.borders_.size() + e.onehot_values_.size();
+  uint64_t sidx = ensemble.borders_.size() + ensemble.onehot_values_.size();
   for (uint32_t r = 0; r < ctr_borders.size(); ++r) {
     for (uint32_t b = 0; b < ctr_borders[r].size(); ++b) ctr_of_split[sidx++] = {r, b};
   }
-  const uint32_t F = static_cast<uint32_t>(e.numeric_column_.size());
-  const uint32_t G = static_cast<uint32_t>(e.onehot_column_.size());
+  const uint32_t F = static_cast<uint32_t>(ensemble.numeric_column_.size());
+  const uint32_t G = static_cast<uint32_t>(ensemble.onehot_column_.size());
 
   const Json& trees = root.at("oblivious_trees");
   for (size_t t = 0; t < trees.size(); ++t) {
@@ -295,31 +295,31 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
       const std::string& st = s.at("split_type").as_string();
       if (st == "FloatFeature") {
         const uint32_t fi_idx = static_cast<uint32_t>(s.at("float_feature_index").as_double());
-        BW_CHECK(fi_idx < e.n_numeric_, "split references an unknown float feature");
+        BW_CHECK(fi_idx < ensemble.n_numeric_, "split references an unknown float feature");
         const float border = static_cast<float>(s.at("border").as_double());
         const int32_t sf = split_of[fi_idx];
         BW_CHECK(sf >= 0, "split references a float feature without borders");
-        const float* b0 = e.borders_.data() + e.tables_->border_begin[static_cast<size_t>(sf)];
-        const float* b1 = e.borders_.data() + e.tables_->border_begin[static_cast<size_t>(sf) + 1];
+        const float* b0 = ensemble.borders_.data() + ensemble.tables_->border_begin[static_cast<size_t>(sf)];
+        const float* b1 = ensemble.borders_.data() + ensemble.tables_->border_begin[static_cast<size_t>(sf) + 1];
         const float* hit = std::find(b0, b1, border);
         BW_CHECK(hit != b1, "split border not found in the feature borders");
         // CatBoost's split "x > border_j" is "code > j", because code counts the borders below x.
-        e.split_feature_.push_back(static_cast<uint32_t>(sf));
-        e.split_kind_.push_back(0);  // GT
-        e.split_arg_.push_back(static_cast<uint8_t>(hit - b0));
+        ensemble.split_feature_.push_back(static_cast<uint32_t>(sf));
+        ensemble.split_kind_.push_back(0);  // GT
+        ensemble.split_arg_.push_back(static_cast<uint8_t>(hit - b0));
       } else if (st == "OneHotFeature") {
         const uint32_t c = static_cast<uint32_t>(s.at("cat_feature_index").as_double());
-        BW_CHECK(c < e.n_categorical_, "split references an unknown categorical feature");
+        BW_CHECK(c < ensemble.n_categorical_, "split references an unknown categorical feature");
         const int32_t g = onehot_of[c];
         BW_CHECK(g >= 0, "one-hot split on a categorical feature without values");
         const int32_t v = static_cast<int32_t>(s.at("value").as_double());
-        const int32_t* b0 = e.onehot_values_.data() + e.tables_->onehot_value_begin[g];
-        const int32_t* b1 = e.onehot_values_.data() + e.tables_->onehot_value_begin[g + 1];
+        const int32_t* b0 = ensemble.onehot_values_.data() + ensemble.tables_->onehot_value_begin[g];
+        const int32_t* b1 = ensemble.onehot_values_.data() + ensemble.tables_->onehot_value_begin[g + 1];
         const int32_t* hit = std::find(b0, b1, v);
         BW_CHECK(hit != b1, "one-hot split value not in the feature values");
-        e.split_feature_.push_back(F + static_cast<uint32_t>(g));
-        e.split_kind_.push_back(1);  // EQ
-        e.split_arg_.push_back(static_cast<uint8_t>(hit - b0 + 1));
+        ensemble.split_feature_.push_back(F + static_cast<uint32_t>(g));
+        ensemble.split_kind_.push_back(1);  // EQ
+        ensemble.split_arg_.push_back(static_cast<uint8_t>(hit - b0 + 1));
       } else {
         BW_CHECK(st == "OnlineCtr", "unknown split_type: " + st);
         const uint64_t si = static_cast<uint64_t>(s.at("split_index").as_double());
@@ -329,20 +329,20 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
         const uint32_t b = it->second.second;
         BW_CHECK(ctr_borders[r][b] == static_cast<float>(s.at("border").as_double()),
                  "OnlineCtr border does not match the border of its split_index");
-        e.split_feature_.push_back(F + G + r);
-        e.split_kind_.push_back(0);  // GT
-        e.split_arg_.push_back(static_cast<uint8_t>(b));
+        ensemble.split_feature_.push_back(F + G + r);
+        ensemble.split_kind_.push_back(0);  // GT
+        ensemble.split_arg_.push_back(static_cast<uint8_t>(b));
       }
     }
-    e.depth_.push_back(static_cast<uint8_t>(d));
+    ensemble.depth_.push_back(static_cast<uint8_t>(d));
     const Json& lv = tree.at("leaf_values");
-    const size_t want = (size_t{1} << d) * e.K_;
+    const size_t want = (size_t{1} << d) * ensemble.n_outputs_;
     BW_CHECK(lv.size() == want, "wrong number of leaf values");
-    for (size_t j = 0; j < want; ++j) e.leaves_.push_back(static_cast<float>(scale * lv[j].as_double()));
+    for (size_t j = 0; j < want; ++j) ensemble.leaves_.push_back(static_cast<float>(scale * lv[j].as_double()));
   }
-  e.shrink_stored();
-  e.rebuild_derived();
-  return e;
+  ensemble.shrink_stored();
+  ensemble.rebuild_derived();
+  return ensemble;
 }
 
 }  // namespace boxwood
