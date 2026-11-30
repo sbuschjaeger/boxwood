@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "fit.hpp"
+#include "kernel_tables.hpp"
 #include "prune.hpp"
 
 namespace boxwood {
@@ -48,14 +49,14 @@ FitData ObliviousTreeEnsemble::fit_data(const Batch& train, const Batch& holdout
   FitData d;
   d.K = K_;
   d.n_trees = static_cast<uint32_t>(T);
-  d.leaf_begin = leaf_begin_.data();
-  d.total = leaf_begin_[T];
+  d.leaf_begin = tables_->leaf_begin.data();
+  d.total = tables_->leaf_begin[T];
   d.lambda = options.lambda;
   d.sigma = sigma.value_or(m2 > 0.0 ? std::sqrt(m2 / S) : 1.0);
   d.stop = options.stop;
   d.anchor.resize(d.total);
   for (size_t t = 0; t < T; ++t) {
-    for (size_t j = leaf_begin_[t]; j < leaf_begin_[t + 1]; ++j) {
+    for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) {
       d.anchor[j] = static_cast<double>(leaf_value(j, t)) / d.sigma;
     }
   }
@@ -290,7 +291,7 @@ uint32_t ObliviousTreeEnsemble::cut_to_levels(const std::vector<double>& u,
       for (uint32_t k = 0; k < K_; ++k) new_bias[k] += u[u_off + k] * sigma;  // the u_0 of the tree
     } else {
       new_depth.push_back(static_cast<uint8_t>(keep));
-      for (uint32_t s = split_begin_[t]; s < split_begin_[t] + keep; ++s) {
+      for (uint32_t s = tables_->split_begin[t]; s < tables_->split_begin[t] + keep; ++s) {
         new_split_feature.push_back(split_feature_[s]);
         new_split_kind.push_back(split_kind_[s]);
         new_split_arg.push_back(split_arg_[s]);

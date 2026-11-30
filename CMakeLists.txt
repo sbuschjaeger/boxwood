@@ -27,6 +27,7 @@ add_library(boxwood STATIC
   src/categorical.cpp
   src/fit.cpp
   src/prune.cpp
+  src/kernel_tables.cpp
   src/ensemble.cpp
   src/ensemble_fit.cpp
   src/import_catboost.cpp

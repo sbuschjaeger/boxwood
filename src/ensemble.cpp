@@ -1,15 +1,13 @@
 #include "boxwood/ensemble.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
-#include <numeric>
 #include <string>
 #include <thread>
-#include <tuple>
 
 #include "backend.hpp"
 #include "cityhash.hpp"
+#include "kernel_tables.hpp"
 #include "kernels.hpp"
 
 namespace boxwood {
@@ -21,14 +19,6 @@ namespace {
 constexpr size_t kMinPadded = 8;
 /// Prediction starts a thread only for at least this many blocks.
 constexpr size_t kMinBlocksPerThread = 4;
-
-/// begin[i] = sum of size(j) for j < i, for i = 0..n.
-template <class Size>
-std::vector<uint32_t> prefix_sums(size_t n, Size size) {
-  std::vector<uint32_t> begin(n + 1, 0);
-  for (size_t i = 0; i < n; ++i) begin[i + 1] = begin[i] + static_cast<uint32_t>(size(i));
-  return begin;
-}
 
 /// The int8 quantization of the leaf values w (all trees, leaf_begin gives
 /// each tree's range), the only place the int8 rule lives. The trees form
@@ -95,199 +85,10 @@ std::vector<std::vector<int32_t>> dictionary_hashes(const Batch& X, size_t n_cat
 
 }  // namespace
 
-void ObliviousTreeEnsemble::rebuild_derived() {
-  border_begin_ = prefix_sums(border_count_.size(), [&](size_t f) { return border_count_[f]; });
-  onehot_value_begin_ = prefix_sums(onehot_count_.size(), [&](size_t g) { return onehot_count_[g]; });
-  proj_elem_begin_ = prefix_sums(proj_size_.size(), [&](size_t p) { return proj_size_[p]; });
-  build_ctr_hash_tables();
-  split_begin_ = prefix_sums(depth_.size(), [&](size_t t) { return depth_[t]; });
-  build_split_conditions();
-  leaf_begin_ = prefix_sums(depth_.size(), [&](size_t t) { return (size_t{1} << depth_[t]) * K_; });
-
-  // The binning of the kernels walks a complete binary search tree of 8
-  // levels per feature, stored breadth-first (see scalar::bin_code): the
-  // borders padded with +inf to 255 sorted values; node c of level l is the
-  // sorted value at (2c + 1) * 2^(7-l) - 1, the middle of its range. Entry
-  // 255 only pads the table to 256 floats.
-  border_heap_.assign(numeric_column_.size() * 256, std::numeric_limits<float>::infinity());
-  for (size_t f = 0; f < numeric_column_.size(); ++f) {
-    const size_t b0 = border_begin_[f];
-    const size_t nb = border_begin_[f + 1] - b0;
-    for (size_t l = 0; l < 8; ++l) {
-      const size_t step = size_t{128} >> l;
-      for (size_t c = 0; c < (size_t{1} << l); ++c) {
-        const size_t pos = (2 * c + 1) * step - 1;
-        if (pos < nb) border_heap_[f * 256 + (size_t{1} << l) - 1 + c] = borders_[b0 + pos];
-      }
-    }
-  }
-
-  // The leaf tables of the SIMD backends: for each tree and output, that
-  // output's leaf values (or int8 codes) contiguous, padded with zeros to at
-  // least 16 entries so a register lookup reads a full vector.
-  leaf_out_begin_ = prefix_sums(depth_.size() * K_,
-                               [&](size_t i) { return std::max<size_t>(size_t{1} << depth_[i / K_], 16); });
-  const bool int8 = leaf_type_ == LeafType::Int8;
-  leaves_by_output_.assign(int8 ? 0 : leaf_out_begin_.back(), 0.0f);
-  leaves_q_by_output_.assign(int8 ? leaf_out_begin_.back() : 0, 0);
-  for (size_t t = 0; t < depth_.size(); ++t) {
-    for (size_t k = 0; k < K_; ++k) {
-      const size_t out = leaf_out_begin_[t * K_ + k];
-      for (size_t j = 0; j < (size_t{1} << depth_[t]); ++j) {
-        const size_t idx = leaf_begin_[t] + j * K_ + k;
-        if (int8) {
-          leaves_q_by_output_[out + j] = leaves_q_[idx];
-        } else {
-          leaves_by_output_[out + j] = leaves_[idx];
-        }
-      }
-    }
-  }
-
-  // Int8: the unit of each block of trees is its largest step / 128, and
-  // tree t's multiplier is step[t] / unit (a power of two in 1 .. 128 by the
-  // quantization rule, checked when bytes are loaded).
-  tree_mult_.clear();
-  block_unit_.clear();
-  if (int8) {
-    for (size_t t0 = 0; t0 < depth_.size(); t0 += kInt8TreeBlock) {
-      const size_t t1 = std::min<size_t>(t0 + kInt8TreeBlock, depth_.size());
-      const float largest = *std::max_element(leaf_scale_.begin() + t0, leaf_scale_.begin() + t1);
-      const double unit = static_cast<double>(largest) / 128.0;
-      block_unit_.push_back(unit);
-      for (size_t t = t0; t < t1; ++t) tree_mult_.push_back(static_cast<uint8_t>(leaf_scale_[t] / unit));
-    }
-  }
-}
-
-void ObliviousTreeEnsemble::build_split_conditions() {
-  struct Cond {
-    uint32_t feature;
-    uint8_t kind, arg;
-    auto operator<=>(const Cond&) const = default;
-  };
-  std::vector<Cond> conds(split_feature_.size());
-  for (size_t s = 0; s < conds.size(); ++s) conds[s] = {split_feature_[s], split_kind_[s], split_arg_[s]};
-  std::sort(conds.begin(), conds.end());
-  conds.erase(std::unique(conds.begin(), conds.end()), conds.end());
-  cond_feature_.resize(conds.size());
-  cond_kind_.resize(conds.size());
-  cond_arg_.resize(conds.size());
-  for (size_t c = 0; c < conds.size(); ++c) {
-    cond_feature_[c] = conds[c].feature;
-    cond_kind_[c] = conds[c].kind;
-    cond_arg_[c] = conds[c].arg;
-  }
-  split_cond_.resize(split_feature_.size());
-  for (size_t s = 0; s < split_cond_.size(); ++s) {
-    const Cond key{split_feature_[s], split_kind_[s], split_arg_[s]};
-    split_cond_[s] = static_cast<uint32_t>(std::lower_bound(conds.begin(), conds.end(), key) - conds.begin());
-  }
-
-  // The slots of the single-observation kernels: the padding (other levels, other trees) is
-  // feature 0 > 255, which is never true.
-  const size_t n_features = numeric_column_.size() + onehot_column_.size() + ctr_table_.size();
-  const size_t padded = (depth_.size() + 7) / 8 * 8;
-  slot_feature_.clear();
-  slot_arg_.clear();
-  slot_eq_.clear();
-  if (n_features > 256) return;
-  slot_feature_.assign(padded * 8, 0);
-  slot_arg_.assign(padded * 8, 255);
-  slot_eq_.assign(padded / 8, 0);
-  for (size_t t = 0; t < depth_.size(); ++t) {
-    for (size_t l = 0; l < depth_[t]; ++l) {
-      const size_t s = split_begin_[t] + l, slot = 8 * t + l;
-      slot_feature_[slot] = static_cast<uint8_t>(split_feature_[s]);
-      slot_arg_[slot] = split_arg_[s];
-      if (split_kind_[s] != 0) slot_eq_[slot / 64] |= uint64_t{1} << (slot % 64);
-    }
-  }
-}
-
-void ObliviousTreeEnsemble::build_ctr_hash_tables() {
-  const size_t Q = table_size_.size();
-  const size_t R = ctr_table_.size();
-  // Each table has a power of two of more than twice its keys slots: never
-  // full, and at most half full, so most keys sit in their first slot (see
-  // ctr_slots). The empty key is the smallest value that is not a key (the
-  // keys are ascending).
-  table_slot_begin_ = prefix_sums(Q, [&](size_t q) { return std::bit_ceil(table_size_[q] * 2 + 1); });
-  table_slot_keys_.resize(table_slot_begin_.back());
-  table_empty_key_.resize(Q);
-  // pos[s] = the position of the key of slot s in its table's ascending keys
-  // (where the codes of the CTRs are), kNone at free slots.
-  constexpr uint32_t kNone = 0xFFFFFFFFu;
-  std::vector<uint32_t> pos(table_slot_begin_.back(), kNone);
-  std::vector<uint32_t> key_begin = prefix_sums(Q, [&](size_t q) { return table_size_[q]; });
-  for (size_t q = 0; q < Q; ++q) {
-    const uint64_t* keys = table_keys_.data() + key_begin[q];
-    uint64_t empty = 0;
-    for (uint32_t j = 0; j < table_size_[q] && keys[j] == empty; ++j) ++empty;
-    table_empty_key_[q] = empty;
-    uint64_t* slots = table_slot_keys_.data() + table_slot_begin_[q];
-    const uint32_t mask = table_slot_begin_[q + 1] - table_slot_begin_[q] - 1;
-    std::fill(slots, slots + mask + 1, empty);
-    for (uint32_t j = 0; j < table_size_[q]; ++j) {
-      uint32_t s = ctr_slot(keys[j], mask);
-      while (slots[s] != empty) s = (s + 1) & mask;
-      slots[s] = keys[j];
-      pos[table_slot_begin_[q] + s] = j;
-    }
-  }
-  // The hashing order of the tables (see OTEView::table_order): sorted by
-  // the elements of their projections, then the shared prefix lengths.
-  const auto elem = [&](uint32_t e) {
-    return std::tuple(elem_kind_[e], elem_column_[e], elem_border_[e], elem_nan_high_[e], elem_value_[e]);
-  };
-  const auto elems_of = [&](uint32_t q) {
-    const uint32_t p = table_projection_[q];
-    return std::pair(proj_elem_begin_[p], proj_elem_begin_[p + 1]);
-  };
-  table_order_.resize(Q);
-  std::iota(table_order_.begin(), table_order_.end(), 0u);
-  std::stable_sort(table_order_.begin(), table_order_.end(), [&](uint32_t a, uint32_t b) {
-    const auto [a0, a1] = elems_of(a);
-    const auto [b0, b1] = elems_of(b);
-    for (uint32_t i = 0; a0 + i < a1 && b0 + i < b1; ++i) {
-      if (elem(a0 + i) != elem(b0 + i)) return elem(a0 + i) < elem(b0 + i);
-    }
-    return a1 - a0 < b1 - b0;
-  });
-  table_shared_.assign(Q, 0);
-  for (size_t j = 1; j < Q; ++j) {
-    const auto [a0, a1] = elems_of(table_order_[j - 1]);
-    const auto [b0, b1] = elems_of(table_order_[j]);
-    uint32_t n = 0;
-    while (a0 + n < a1 && b0 + n < b1 && elem(a0 + n) == elem(b0 + n)) ++n;
-    table_shared_[j] = n;
-  }
-
-  // The CTRs grouped by table (a counting sort), and each CTR's code per slot
-  // of its table: the stored code of the slot's key, the default code at a
-  // free slot.
-  std::vector<uint32_t> fill(Q, 0);
-  for (const uint32_t q : ctr_table_) ++fill[q];
-  table_ctr_begin_ = prefix_sums(Q, [&](size_t q) { return fill[q]; });
-  std::copy(table_ctr_begin_.begin(), table_ctr_begin_.end() - 1, fill.begin());
-  table_ctrs_.resize(R);
-  for (uint32_t r = 0; r < R; ++r) table_ctrs_[fill[ctr_table_[r]]++] = r;
-  ctr_slot_code_begin_ = prefix_sums(R, [&](size_t r) {
-    const uint32_t q = ctr_table_[r];
-    return table_slot_begin_[q + 1] - table_slot_begin_[q];
-  });
-  ctr_slot_codes_.resize(ctr_slot_code_begin_.back());
-  std::vector<uint32_t> code_begin = prefix_sums(R, [&](size_t r) { return table_size_[ctr_table_[r]]; });
-  for (uint32_t r = 0; r < R; ++r) {
-    const uint32_t q = ctr_table_[r];
-    for (uint32_t s = table_slot_begin_[q]; s < table_slot_begin_[q + 1]; ++s) {
-      ctr_slot_codes_[ctr_slot_code_begin_[r] + s - table_slot_begin_[q]] =
-          pos[s] != kNone ? ctr_codes_[code_begin[r] + pos[s]] : ctr_default_code_[r];
-    }
-  }
-}
+void ObliviousTreeEnsemble::rebuild_derived() { tables_ = std::make_shared<const KernelTables>(*this); }
 
 OTEView ObliviousTreeEnsemble::view() const {
+  const KernelTables& t = *tables_;
   OTEView v;
   v.K = K_;
   v.n_trees = static_cast<uint32_t>(depth_.size());
@@ -297,15 +98,15 @@ OTEView ObliviousTreeEnsemble::view() const {
   v.n_numeric = n_numeric_;
   v.n_categorical = n_categorical_;
   v.numeric_column = numeric_column_.data();
-  v.border_begin = border_begin_.data();
-  v.border_heap = border_heap_.data();
+  v.border_begin = t.border_begin.data();
+  v.border_heap = t.border_heap.data();
   v.nan_high = nan_high_.data();
   v.n_onehot = static_cast<uint32_t>(onehot_column_.size());
   v.onehot_column = onehot_column_.data();
-  v.onehot_value_begin = onehot_value_begin_.data();
+  v.onehot_value_begin = t.onehot_value_begin.data();
   v.onehot_values = onehot_values_.data();
   v.n_projections = static_cast<uint32_t>(proj_size_.size());
-  v.proj_elem_begin = proj_elem_begin_.data();
+  v.proj_elem_begin = t.proj_elem_begin.data();
   v.elem_kind = elem_kind_.data();
   v.elem_column = elem_column_.data();
   v.elem_border = elem_border_.data();
@@ -313,33 +114,33 @@ OTEView ObliviousTreeEnsemble::view() const {
   v.elem_value = elem_value_.data();
   v.n_tables = static_cast<uint32_t>(table_projection_.size());
   v.table_projection = table_projection_.data();
-  v.table_slot_begin = table_slot_begin_.data();
-  v.table_slot_keys = table_slot_keys_.data();
-  v.table_empty_key = table_empty_key_.data();
-  v.table_ctr_begin = table_ctr_begin_.data();
-  v.table_ctrs = table_ctrs_.data();
-  v.table_order = table_order_.data();
-  v.table_shared = table_shared_.data();
+  v.table_slot_begin = t.table_slot_begin.data();
+  v.table_slot_keys = t.table_slot_keys.data();
+  v.table_empty_key = t.table_empty_key.data();
+  v.table_ctr_begin = t.table_ctr_begin.data();
+  v.table_ctrs = t.table_ctrs.data();
+  v.table_order = t.table_order.data();
+  v.table_shared = t.table_shared.data();
   v.n_ctr = static_cast<uint32_t>(ctr_table_.size());
   v.ctr_table = ctr_table_.data();
-  v.ctr_slot_code_begin = ctr_slot_code_begin_.data();
-  v.ctr_slot_codes = ctr_slot_codes_.data();
+  v.ctr_slot_code_begin = t.ctr_slot_code_begin.data();
+  v.ctr_slot_codes = t.ctr_slot_codes.data();
   v.depth = depth_.data();
-  v.split_begin = split_begin_.data();
-  v.n_conds = static_cast<uint32_t>(cond_feature_.size());
-  v.cond_feature = cond_feature_.data();
-  v.cond_kind = cond_kind_.data();
-  v.cond_arg = cond_arg_.data();
-  v.split_cond = split_cond_.data();
-  v.slot_feature = slot_feature_.empty() ? nullptr : slot_feature_.data();
-  v.slot_arg = slot_arg_.data();
-  v.slot_eq = slot_eq_.data();
+  v.split_begin = t.split_begin.data();
+  v.n_conds = static_cast<uint32_t>(t.cond_feature.size());
+  v.cond_feature = t.cond_feature.data();
+  v.cond_kind = t.cond_kind.data();
+  v.cond_arg = t.cond_arg.data();
+  v.split_cond = t.split_cond.data();
+  v.slot_feature = t.slot_feature.empty() ? nullptr : t.slot_feature.data();
+  v.slot_arg = t.slot_arg.data();
+  v.slot_eq = t.slot_eq.data();
   v.leaf_type = leaf_type_;
-  v.tree_mult = tree_mult_.data();
-  v.block_unit = block_unit_.data();
-  v.leaves_by_output = leaves_by_output_.data();
-  v.leaves_q_by_output = leaves_q_by_output_.data();
-  v.leaf_out_begin = leaf_out_begin_.data();
+  v.tree_mult = t.tree_mult.data();
+  v.block_unit = t.block_unit.data();
+  v.leaves_by_output = t.leaves_by_output.data();
+  v.leaves_q_by_output = t.leaves_q_by_output.data();
+  v.leaf_out_begin = t.leaf_out_begin.data();
   return v;
 }
 
@@ -461,16 +262,16 @@ double ObliviousTreeEnsemble::leaf_value(size_t j, size_t tree) const {
 }
 
 std::vector<float> ObliviousTreeEnsemble::float_leaves() const {
-  std::vector<float> w(leaf_begin_.back());
+  std::vector<float> w(tables_->leaf_begin.back());
   for (size_t t = 0; t < depth_.size(); ++t) {
-    for (size_t j = leaf_begin_[t]; j < leaf_begin_[t + 1]; ++j) w[j] = static_cast<float>(leaf_value(j, t));
+    for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) w[j] = static_cast<float>(leaf_value(j, t));
   }
   return w;
 }
 
 void ObliviousTreeEnsemble::store_leaves(std::vector<float> w) {
   if (leaf_type_ == LeafType::Int8) {
-    // The tree ranges of w follow depth_, which can be newer than leaf_begin_.
+    // The tree ranges of w follow depth_, which can be newer than the tables.
     const std::vector<uint32_t> begin =
         prefix_sums(depth_.size(), [&](size_t t) { return (size_t{1} << depth_[t]) * K_; });
     quantize_leaves(w, begin, leaves_q_, leaf_scale_);
@@ -526,7 +327,7 @@ const char* optimizer_name(OptimizerKind kind) {
 std::vector<double> ObliviousTreeEnsemble::leaves(uint32_t tree) const {
   BW_CHECK(tree < depth_.size(), "tree index out of range");
   std::vector<double> out;
-  for (size_t j = leaf_begin_[tree]; j < leaf_begin_[tree + 1]; ++j) out.push_back(leaf_value(j, tree));
+  for (size_t j = tables_->leaf_begin[tree]; j < tables_->leaf_begin[tree + 1]; ++j) out.push_back(leaf_value(j, tree));
   return out;
 }
 
@@ -537,7 +338,7 @@ std::vector<ObliviousTreeEnsemble::Split> ObliviousTreeEnsemble::splits(uint32_t
   const uint32_t F = static_cast<uint32_t>(numeric_column_.size());
   const uint32_t G = static_cast<uint32_t>(onehot_column_.size());
   std::vector<Split> out;
-  for (uint32_t s = split_begin_[tree]; s < split_begin_[tree + 1]; ++s) {
+  for (uint32_t s = tables_->split_begin[tree]; s < tables_->split_begin[tree + 1]; ++s) {
     // split_feature_ counts split features; report the source and the index of
     // the feature inside that source.
     const uint32_t f = split_feature_[s];

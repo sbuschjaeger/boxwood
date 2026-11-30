@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "json.hpp"
+#include "kernel_tables.hpp"
 
 namespace boxwood {
 
@@ -298,8 +299,8 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
         const float border = static_cast<float>(s.at("border").as_double());
         const int32_t sf = split_of[fi_idx];
         BW_CHECK(sf >= 0, "split references a float feature without borders");
-        const float* b0 = e.borders_.data() + e.border_begin_[static_cast<size_t>(sf)];
-        const float* b1 = e.borders_.data() + e.border_begin_[static_cast<size_t>(sf) + 1];
+        const float* b0 = e.borders_.data() + e.tables_->border_begin[static_cast<size_t>(sf)];
+        const float* b1 = e.borders_.data() + e.tables_->border_begin[static_cast<size_t>(sf) + 1];
         const float* hit = std::find(b0, b1, border);
         BW_CHECK(hit != b1, "split border not found in the feature borders");
         // CatBoost's split "x > border_j" is "code > j", because code counts the borders below x.
@@ -312,8 +313,8 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view
         const int32_t g = onehot_of[c];
         BW_CHECK(g >= 0, "one-hot split on a categorical feature without values");
         const int32_t v = static_cast<int32_t>(s.at("value").as_double());
-        const int32_t* b0 = e.onehot_values_.data() + e.onehot_value_begin_[g];
-        const int32_t* b1 = e.onehot_values_.data() + e.onehot_value_begin_[g + 1];
+        const int32_t* b0 = e.onehot_values_.data() + e.tables_->onehot_value_begin[g];
+        const int32_t* b1 = e.onehot_values_.data() + e.tables_->onehot_value_begin[g + 1];
         const int32_t* hit = std::find(b0, b1, v);
         BW_CHECK(hit != b1, "one-hot split value not in the feature values");
         e.split_feature_.push_back(F + static_cast<uint32_t>(g));

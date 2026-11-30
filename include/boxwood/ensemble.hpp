@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,6 +15,7 @@
 namespace boxwood {
 
 struct OTEView;     // defined in src/kernels.hpp
+struct KernelTables;  // defined in src/kernel_tables.hpp
 struct Backend;     // defined in src/backend.hpp
 struct FitData;     // defined in src/fit.hpp
 struct AdamState;   // defined in src/fit.hpp
@@ -288,19 +290,11 @@ class ObliviousTreeEnsemble {
   void set_leaf_type(LeafType type);
 
  private:
-  /// Rebuild the derived, not serialized arrays (prefix sums, split
-  /// conditions, CTR hash tables, border search trees, leaf tables) from the
-  /// stored arrays. Called after import, after from_bytes and whenever the
-  /// leaves change.
+  friend struct KernelTables;  // built from the stored arrays
+
+  /// Build new derived arrays (KernelTables) from the stored arrays. Called
+  /// after import, after from_bytes and whenever the model changes.
   void rebuild_derived();
-
-  /// Build the distinct split conditions and each split's condition (see
-  /// OTEView). Part of rebuild_derived.
-  void build_split_conditions();
-
-  /// Build the hash tables of the CTR tables and the codes by slot from the
-  /// stored keys and codes. Part of rebuild_derived.
-  void build_ctr_hash_tables();
 
   /// Calls f(member) for every stored member after the header (the leaves
   /// of the current leaf type), in the order of the serialized format, so
@@ -421,46 +415,9 @@ class ObliviousTreeEnsemble {
   std::vector<double> adam_m_;
   std::vector<double> adam_v_;
 
-  // Derived, not serialized: prefix sums.
-  std::vector<uint32_t> border_begin_;       // F + 1, into borders_
-  std::vector<uint32_t> onehot_value_begin_;  // G + 1, into onehot_values_
-  std::vector<uint32_t> proj_elem_begin_;     // P + 1, into the elem arrays
-  // Derived, not serialized: each CTR table as an open-addressing hash table
-  // (see build_ctr_hash_tables in ensemble.cpp).
-  std::vector<uint32_t> table_slot_begin_;    // Q + 1, into table_slot_keys_
-  std::vector<uint64_t> table_slot_keys_;     // the keys by slot, empty_key at free slots
-  std::vector<uint64_t> table_empty_key_;     // Q: a value that is not a key of the table
-  std::vector<uint32_t> table_ctr_begin_;     // Q + 1, into table_ctrs_
-  std::vector<uint32_t> table_ctrs_;          // the CTRs, grouped by table
-  std::vector<uint32_t> table_order_;         // Q: the hashing order of the tables (see OTEView)
-  std::vector<uint32_t> table_shared_;        // Q: elements shared with the table before in that order
-  std::vector<uint8_t> ctr_slot_codes_;       // per CTR: the code of each slot of its table
-  std::vector<uint32_t> ctr_slot_code_begin_;  // R + 1, into ctr_slot_codes_
-  std::vector<uint32_t> split_begin_;         // T + 1, into the split arrays
-  std::vector<uint32_t> cond_feature_;        // the distinct split conditions, sorted
-  std::vector<uint8_t> cond_kind_;
-  std::vector<uint8_t> cond_arg_;
-  std::vector<uint32_t> split_cond_;          // the condition of each split
-  std::vector<uint8_t> slot_feature_;         // the splits in 8 slots per tree (see OTEView::slot_feature)
-  std::vector<uint8_t> slot_arg_;
-  std::vector<uint64_t> slot_eq_;
-  std::vector<uint32_t> leaf_begin_;          // T + 1, into leaves_; tree t occupies 2^depth[t] * K values
-
-  // Derived, not serialized: each numeric split feature's borders as a
-  // breadth-first binary search tree of 256 floats, for the binning of the kernels.
-  std::vector<float> border_heap_;  // F * 256
-
-  // Derived, not serialized: the leaf values of each tree and output stored
-  // contiguous (leaves[j*K + k] over j), padded with zeros to at least 16
-  // floats, so the SIMD backends can look a leaf up with register permutes.
-  std::vector<float> leaves_by_output_;      // Float32
-  std::vector<int8_t> leaves_q_by_output_;  // Int8
-  std::vector<uint32_t> leaf_out_begin_;    // T*K + 1, into either table
-
-  // Derived, not serialized, Int8: each tree's multiplier and each block's
-  // unit (see OTEView).
-  std::vector<uint8_t> tree_mult_;
-  std::vector<double> block_unit_;
+  // Derived, not serialized: shared by the copies of this ensemble, replaced as
+  // a whole by rebuild_derived.
+  std::shared_ptr<const KernelTables> tables_;
 
   // Derived, not serialized: the chosen backend; null = best_backend().
   const Backend* backend_ = nullptr;
