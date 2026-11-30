@@ -11,8 +11,8 @@ How it works is in `docs/site/explanations`.
 ## Code rules and style
 
 `STYLE.md` holds all rules for the code (C++ and Python): naming, types, errors, the kernel rules, comments,
-formatting. Format changed C++ files with `clang-format -i` (`.clang-format`); the naming check is `clang-tidy`
-(`.clang-tidy`, see `STYLE.md`). The numeric rules of `docs/site/explanations/numerics.md` apply to every function
+formatting. `tools/check_style.sh` checks formatting and names (CI runs it too); `tools/check_style.sh --fix`
+formats and fixes what the tools can. The numeric rules of `docs/site/explanations/numerics.md` apply to every function
 that sums, fits or compares with CatBoost: every backend returns the same bits.
 
 ## When you finish

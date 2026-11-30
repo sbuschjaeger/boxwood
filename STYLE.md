@@ -30,8 +30,10 @@ they leave a choice open, this file decides. `.clang-format` and `.clang-tidy` e
 
 - **No Hungarian notation**: a name says what a value is, not its type (`n_trees`, not `iTrees` or `u32_trees`).
 - **Counts** are `n_<things>` (`n_trees`, `n_outputs`, `n_obs`).
-- **Length grows with scope.** One-letter names only for loop indices (`i`, `j`, `t`, `k`, `l`) and `T` as a template
-  parameter. Other names are words: `backend`, `view`, `scratch`, not `be`, `v`, `s`.
+- **Length grows with scope.** One-letter names are fine for loop indices (`i`, `j`, `t`, `k`, `l`), for `T` as a
+  template parameter, where the letter is the established notation (Adam's `m` and `v`, `x` and `y`, the gradient
+  `g` and curvature `h`), and for locals that live only a few lines. Names that span a function or more are words:
+  `backend`, `view`, `scratch`, not `be`, `v`, `s`.
 - **Formula letters** (`K`, `T`, `F`, `J`, `S`, ...) are allowed as **local** names in math-heavy code, defined in
   a comment at the top of the function (`// K = outputs, T = trees`). Never as data members or parameters.
 - Abbreviations only if a reader outside the project knows them (`ctr`, `simd`, `json`, `obs`); never by dropping
@@ -92,23 +94,14 @@ These rules keep the prediction code portable to CUDA and to microcontrollers:
 - Comments explain how and why, for a reader who does not know the design documents. Do not repeat the code, and do
   not cite design documents or milestones.
 
-## Formatting
+## Style check
 
-`clang-format` with the project's `.clang-format` (Google style, 120 columns, two-space indent,
-`Type* name`). Run it on every changed file:
-
-```bash
-clang-format -i src/**/*.cpp src/**/*.hpp include/boxwood/*.hpp tests/cpp/*.cpp python/src/*.cpp
-```
-
-## Naming check
-
-`clang-tidy` with the project's `.clang-tidy` checks the naming rules (`readability-identifier-naming`):
-
-```bash
-cmake --preset release   # writes build/release/compile_commands.json
-clang-tidy -p build/release src/*.cpp src/*/*.cpp tests/cpp/*.cpp
-```
+`tools/check_style.sh` checks the formatting (`clang-format`, `.clang-format`: Google style, 120 columns,
+two-space indent, `Type* name`) and the names (`clang-tidy`, `.clang-tidy`: `readability-identifier-naming`) of every
+tracked C++ file, and fails on any finding; CI runs it on every push and pull request. `tools/check_style.sh --fix`
+formats the files and fixes the names where `clang-tidy` can (it only changes the case: a formula letter or a
+leftover `k` prefix needs a human). The tools are LLVM 23; another major version may format differently
+(`CLANG_FORMAT`, `CLANG_TIDY` and `RUN_CLANG_TIDY` select the binaries).
 
 ## Python
 

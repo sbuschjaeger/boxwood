@@ -1,0 +1,35 @@
+name: Style
+
+# The code style of STYLE.md: formatting (clang-format) and names (clang-tidy),
+# checked by tools/check_style.sh as locally.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: style-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  style:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # LLVM 23 as locally: another major version of clang-format may format differently.
+      - name: Install LLVM 23, CMake and Ninja
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 23
+          sudo apt-get install -y clang-format-23 clang-tidy-23 ninja-build cmake
+      - name: Check the style
+        env:
+          CLANG_FORMAT: clang-format-23
+          CLANG_TIDY: clang-tidy-23
+          RUN_CLANG_TIDY: run-clang-tidy-23
+          JOBS: "4"
+        run: tools/check_style.sh

@@ -49,6 +49,17 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BOXWOOD_PYTHON": "OFF"
       }
+    },
+    {
+      "name": "style",
+      "displayName": "Compile commands for the style check (tools/check_style.sh)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/style",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BOXWOOD_PYTHON": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
     }
   ]
 }
