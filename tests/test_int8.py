@@ -74,12 +74,11 @@ def test_fit_and_update_keep_int8(trained):
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
     ote.set_leaf_type("int8")
 
-    rep = ote.fit(X, y, Xh, yh, strategy="path", max_iter=30)
+    rep = ote.fit(X, y, Xh, yh, strategy="path", max_iter=30).fit_report_
     assert rep["objective"] <= rep["objective_start"] + 1e-9
     assert ote.info()["leaf_type"] == "int8"  # the result is quantized
 
-    upd = ote.update(X, y, steps=5)
-    assert upd["steps"] == 5
+    assert ote.update(X, y, steps=5).update_report_["steps"] == 5
     assert ote.info()["leaf_type"] == "int8"
 
 

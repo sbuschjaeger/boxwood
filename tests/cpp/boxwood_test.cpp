@@ -13,9 +13,11 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "boxwood/ensemble.hpp"
+#include "boxwood/refinable.hpp"
 #include "cityhash.hpp"
 #include "fit/prune.hpp"
 #include "io/json.hpp"
@@ -961,7 +963,7 @@ static void test_splits() {
 // ----------------------------------------------------------- fit tests
 
 static void test_fit() {
-  auto e_reg = boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model());
+  boxwood::RefinableEnsemble e_reg(boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model()));
   // 4 observations over the 2 features of small_model; targets and weights of size n.
   const std::vector<float> X = {0.f, 0.f, 1.f, 1.f, -1.f, -1.f, 0.5f, 3.f};
   const std::vector<double> y = {0.0, 1.0, 2.0, 3.0};
@@ -969,45 +971,65 @@ static void test_fit() {
   boxwood::Batch b{std::span<const float>(X), 4, {}, std::span<const double>(y), std::span<const double>(w)};
   boxwood::Batch none{};
 
-  boxwood::FitOptions opt;
-  opt.lambda = 1.0;
-  opt.stop.max_iter = 20;
-  const boxwood::FitReport r = e_reg.fit(b, none, opt);
+  boxwood::Optimizer newton = boxwood::TreeNewton{};
+  boxwood::StopRule stop;
+  stop.max_iter = 20;
+  CHECK(!e_reg.sigma());
+  const boxwood::FitResult r = e_reg.fit(b, none, newton, 1.0, stop);
   // The refit never raises the objective; the anchor is the start.
   CHECK(r.objective <= r.objective_start + 1e-9);
   CHECK(std::isnan(r.holdout_loss));  // no holdout
   CHECK(r.iterations >= 1);
+  CHECK(e_reg.sigma() && *e_reg.sigma() == r.sigma);  // kept for update
 
   // Errors: wrong y size, wrong weight size, negative weight, lambda < 0,
-  // use_holdout without holdout observations.
+  // use_holdout without holdout observations, a bad sigma or learning rate.
   boxwood::Batch bad_y = b;
   const std::vector<double> y_bad = {0.0, 1.0, 2.0};
   bad_y.y = std::span<const double>(y_bad);
-  CHECK_THROWS(e_reg.fit(bad_y, none, opt));
+  CHECK_THROWS(e_reg.fit(bad_y, none, newton, 1.0, stop));
 
   boxwood::Batch bad_w = b;
   const std::vector<double> w_bad = {1.0, 1.0};
   bad_w.weight = std::span<const double>(w_bad);
-  CHECK_THROWS(e_reg.fit(bad_w, none, opt));
+  CHECK_THROWS(e_reg.fit(bad_w, none, newton, 1.0, stop));
 
   boxwood::Batch neg_w = b;
   const std::vector<double> w_neg = {1.0, -1.0, 1.0, 1.0};
   neg_w.weight = std::span<const double>(w_neg);
-  CHECK_THROWS(e_reg.fit(neg_w, none, opt));
+  CHECK_THROWS(e_reg.fit(neg_w, none, newton, 1.0, stop));
 
-  boxwood::FitOptions neg_lam = opt;
-  neg_lam.lambda = -1.0;
-  CHECK_THROWS(e_reg.fit(b, none, neg_lam));
+  CHECK_THROWS(e_reg.fit(b, none, newton, -1.0, stop));
+  CHECK_THROWS(e_reg.fit(b, none, newton, 1.0, stop, 0.0));
+  boxwood::Adam zero_rate;
+  zero_rate.learning_rate = 0.0;
+  boxwood::Optimizer bad_rate = zero_rate;
+  CHECK_THROWS(e_reg.fit(b, none, bad_rate, 1.0, stop));
 
-  boxwood::FitOptions need_hold = opt;
-  need_hold.stop.use_holdout = true;
-  CHECK_THROWS(e_reg.fit(b, none, need_hold));
+  boxwood::StopRule need_hold = stop;
+  need_hold.use_holdout = true;
+  CHECK_THROWS(e_reg.fit(b, none, newton, 1.0, need_hold));
 
   // A holdout with observations gives a finite holdout loss.
   boxwood::Batch hold{std::span<const float>(X), 4, {}, std::span<const double>(y), std::span<const double>(w)};
-  need_hold.stop.max_iter = 5;
-  const boxwood::FitReport rh = e_reg.fit(b, hold, need_hold);
-  CHECK(std::isfinite(rh.holdout_loss));
+  need_hold.max_iter = 5;
+  const boxwood::FitResult rh = e_reg.fit(b, hold, newton, 1.0, need_hold);
+  CHECK(std::isfinite(rh.holdout_loss_start) && std::isfinite(rh.holdout_loss));
+
+  // update: exactly `steps` steps; Adam keeps its state in its struct.
+  boxwood::Optimizer adam = boxwood::Adam{};
+  const boxwood::FitResult ru = e_reg.update(b, adam, 1.0, 3);
+  CHECK(ru.iterations == 3 && ru.sigma == r.sigma);
+  CHECK(std::get<boxwood::Adam>(adam).t == 3 && std::get<boxwood::Adam>(adam).m.size() == 8);  // 7 leaves + bias
+  CHECK_THROWS(e_reg.update(b, adam, 1.0, 0));
+  boxwood::RefinableEnsemble fresh(boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model()));
+  CHECK(fresh.update(b, newton, 1.0, 1).sigma == 1.0);  // no sigma and no fit before: 1, not from the batch
+
+  // prune to no split: every tree goes into the bias, the margins become constant.
+  boxwood::RefinableEnsemble cut(boxwood::ObliviousTreeEnsemble::from_catboost_json(small_model()));
+  CHECK(cut.prune(b, 1.0, boxwood::Budget{0, std::nullopt}, stop) == 3);  // all three trees
+  CHECK(cut.n_trees() == 0);
+  CHECK_THROWS(cut.prune(b, 1.0, boxwood::Budget{}, stop));
 }
 
 // ----------------------------------------------------------- prune tests

@@ -60,7 +60,7 @@ np.testing.assert_allclose(
 model.fit(X_refit, y_refit, X_hold, y_hold, strategy="path")
 
 pruned = bw.ObliviousTreeEnsemble.from_catboost(cb)
-report = pruned.fit(X_refit, y_refit, X_hold, y_hold, strategy="path", split_budget=200)
+report = pruned.prune(X_refit, y_refit, X_hold, y_hold, split_budget=200).prune_report_
 print(report["splits_used"], "of", model.info()["n_splits"], "splits")
 ```
 

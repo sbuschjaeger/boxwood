@@ -19,8 +19,6 @@ struct KernelTables;      // defined in src/kernel_tables.hpp
 struct WorkspaceBuffers;  // defined in src/ensemble.cpp
 class ThreadPool;         // defined in src/thread_pool.hpp
 struct Backend;           // defined in src/kernels/backend.hpp
-struct FitData;           // defined in src/fit/optimize.hpp
-struct AdamState;         // defined in src/fit/optimize.hpp
 
 enum class Task : uint8_t { regression = 0, binary = 1, multiclass = 2 };
 
@@ -52,98 +50,18 @@ struct Batch {
   std::vector<std::span<const uint32_t>> categorical_codes = {};
 };
 
-/// When the leaf refit stops. `tol` is the relative drop in the objective that
-/// counts as converged; with `use_holdout` the best iterate by holdout loss is
-/// kept and the fit stops after `patience` iterations without improvement.
-struct StopRule {
-  int max_iter = 200;
-  double tol = 1e-3;
-  bool use_holdout = false;
-  int patience = 10;
-};
-
-/// Which leaf-refit optimizer to use.
-enum class OptimizerKind : uint8_t { tree_newton, adam, gradient_descent };
-
-/// The name of an optimizer kind: "tree_newton", "adam" or "gradient_descent".
-const char* optimizer_name(OptimizerKind kind);
-
 /// The names of the prediction backends available on this CPU, fastest first
 /// ("avx512_vbmi", "avx512", "avx2" on x86-64, "neon" on AArch64, then "scalar");
 /// the first one is the default of every ensemble (see
 /// ObliviousTreeEnsemble::set_backend).
 std::vector<std::string> available_backends();
 
-/// How `fit` chooses the strength lambda: one run with a fixed lambda, a
-/// warm-started path over decreasing lambdas selected on the holdout, or one
-/// run stopped early on the holdout.
-enum class Strategy : uint8_t { fixed, path, early_stop };
-
-/// Options for a leaf refit: the penalty strength, the optimizer, the
-/// learning rate (0 = the optimizer's default), the stop rule, the
-/// strategy that chooses the strength and an optional budget for pruning
-/// (split evaluations or bytes, not both).
-struct FitOptions {
-  double lambda = 1.0;
-  OptimizerKind optimizer = OptimizerKind::tree_newton;
-  double learning_rate = 0.0;
-  StopRule stop;
-  Strategy strategy = Strategy::fixed;
-  std::optional<uint32_t> split_budget;  // prune to at most this many split evaluations per observation
-  // Prune to at most this many bytes of to_bytes(), without the state of online
-  // updates with Adam (16 bytes per leaf value once `update` ran with Adam).
-  std::optional<uint64_t> max_bytes;
-  bool verbose = false;  // one line per optimizer run (lambda, objective, holdout loss) on stderr
-};
-
-/// One optimizer run of a fit: its lambda, the objective and the holdout loss
-/// of the returned parameters, and the iteration count.
-struct PathStep {
-  double lambda;
-  double objective;
-  double holdout_loss;
-  int iterations;
-};
-
-/// What a leaf refit reports. `objective_start` is J at the anchor, `objective`
-/// at the returned parameters; `holdout_loss` (mean loss, no penalty) is NaN
-/// without a holdout. Regression values are in the units of the fit, y / std(y).
-/// `lambda` is the strength of the returned parameters (NaN with no gain),
-/// `holdout_loss_start` the holdout loss of the start parameters (NaN without
-/// a holdout), and `path` holds one entry per optimizer run. `splits_used` is
-/// the sum of the tree depths of the ensemble after the fit and
-/// `trees_removed` the number of trees a budget removed.
-struct FitReport {
-  double objective_start = std::numeric_limits<double>::quiet_NaN();
-  double objective = std::numeric_limits<double>::quiet_NaN();
-  double holdout_loss = std::numeric_limits<double>::quiet_NaN();
-  int iterations = 0;
-  bool converged = false;
-  double lambda = std::numeric_limits<double>::quiet_NaN();
-  bool no_gain = false;
-  double holdout_loss_start = std::numeric_limits<double>::quiet_NaN();
-  std::vector<PathStep> path;
-  uint32_t splits_used = 0;
-  uint32_t trees_removed = 0;
-};
-
-/// What one `update` reports: the objective of the window at the leaf values
-/// before the call and after the steps, in the units of the last fit.
-struct UpdateReport {
-  double objective_start;
-  double objective;
-  int steps;
-};
-
 /// Summary of the ensemble shape. The flat-index lists give the CatBoost column
 /// (flat_feature_index) of every numeric and every categorical feature, so the
 /// Python layer can pick the model's columns out of a frame. `leaf_type` is how
 /// the leaf values are stored; `tree_bytes` is the part of to_bytes() the trees
 /// take (depths, splits, leaves, int8 steps), the rest is the input encoding
-/// (borders, one-hot values, CTR tables), the bias and the header. `fit_lambda` is the strength of the last fit
-/// (NaN before the first one), `fit_sigma` the scale that fit used (1 for
-/// classification, NaN before the first one) and `fit_optimizer` the name of
-/// that fit's optimizer ("" before the first one).
+/// (borders, one-hot values, CTR tables), the bias and the header.
 struct Info {
   Task task;
   uint32_t n_outputs;
@@ -155,9 +73,6 @@ struct Info {
   LeafType leaf_type = LeafType::float32;
   std::vector<uint32_t> numeric_flat_index;
   std::vector<uint32_t> categorical_flat_index;
-  double fit_lambda = std::numeric_limits<double>::quiet_NaN();
-  double fit_sigma = std::numeric_limits<double>::quiet_NaN();
-  std::string fit_optimizer;
 };
 
 /// Scratch memory for ObliviousTreeEnsemble::predict_margin, predict and
@@ -244,45 +159,6 @@ class ObliviousTreeEnsemble {
   /// of its dictionaries.
   Workspace make_workspace() const;
 
-  /// Refit the leaf values and the bias to `train` following `options.strategy`,
-  /// keeping the splits. The anchor is the current leaf values; the fit runs in
-  /// float64 (regression on y / std(y)) and writes the result back as float32.
-  /// `Fixed` runs once with `options.lambda`; `Path` runs the warm-started
-  /// lambda path 1e2 .. 1e-4 and keeps the best run on the holdout; `EarlyStop`
-  /// runs once with the holdout keeping the best iterate. With a holdout, no run
-  /// strictly better than the start keeps the start parameters untouched
-  /// ("no gain"). The lambda of the best run is stored for `update` and
-  /// reported. With `options.split_budget` the ensemble is first pruned to that
-  /// many split evaluations per observation, with `options.max_bytes` to that many
-  /// bytes in the current leaf type: a hard limit kept also when the unpruned
-  /// ensemble would do better on the holdout.
-  /// The features of `train` and `holdout` are read once, to compute the leaf
-  /// indices (with a budget twice: for the pruning and for the fit of the cut
-  /// ensemble), so their spans may point into memory-mapped files; the fit holds
-  /// the leaf indices (n x n_trees bytes) and the targets and weights in float64.
-  /// Returns the objective before and after and the iteration count.
-  /// Throws Error if y is not n * K values, weight is not n values, a weight is
-  /// negative or their sum is 0, lambda < 0, learning_rate < 0, Path /
-  /// EarlyStop has no holdout observations, a feature shape is wrong (as in
-  /// predict_margin), both budgets are given, or max_bytes is smaller than the
-  /// model without trees.
-  FitReport fit(const Batch& train, const Batch& holdout, const FitOptions& options);
-
-  /// Adapt the leaf values and the bias to a window of new data, without new
-  /// trees: the call for data that arrives over time or is too large for one
-  /// fit, one call per window. Runs exactly `steps` iterations of the
-  /// optimizer of the last `fit` (with its learning rate) on the objective of
-  /// that fit over the window: anchor = the leaf values before the call,
-  /// lambda = `fit_lambda` and sigma = `fit_sigma` of the last fit (never
-  /// recomputed from the window, so the units stay those of the fit). Adam
-  /// continues from the state stored in the ensemble (zeros when there is
-  /// none) and stores its new state there. Splits, borders and CTR tables stay
-  /// fixed.
-  /// Returns the window objective before and after the steps.
-  /// Throws Error if no fit happened before, steps < 1, the window's y is not
-  /// n * K values, its weight is not n values, or a weight is negative.
-  UpdateReport update(const Batch& window, int steps);
-
   /// The ensemble shape: task, K, n_numeric, n_categorical, number of trees,
   /// number of splits, and the CatBoost column of every feature.
   Info info() const;
@@ -345,7 +221,8 @@ class ObliviousTreeEnsemble {
   void set_leaf_type(LeafType type);
 
  private:
-  friend struct KernelTables;  // built from the stored arrays
+  friend struct KernelTables;      // built from the stored arrays
+  friend class RefinableEnsemble;  // changes the leaves and cuts trees
 
   /// Build new derived arrays (KernelTables) from the stored arrays. Called
   /// after import, after from_bytes and whenever the model changes.
@@ -377,30 +254,6 @@ class ObliviousTreeEnsemble {
   /// in the current leaf type, quantizing for Int8, and rebuilds the derived
   /// arrays. The one place where leaves are written.
   void store_leaves(std::vector<float> w);
-
-  /// Checks the fit inputs and builds the fixed data of a fit: sigma (the
-  /// weighted standard deviation of y of `train`, or the given one), the
-  /// anchor, and the training and holdout observations, all in fit units.
-  FitData fit_data(const Batch& train, const Batch& holdout, const FitOptions& options,
-                   std::optional<double> sigma = std::nullopt) const;
-  /// The start parameters of a fit: the anchor, then the bias, in fit units.
-  std::vector<double> start_theta(const FitData& d) const;
-  /// Writes the fitted parameters back: float32 leaves and the bias, times sigma.
-  void write_back(const FitData& d, const std::vector<double>& theta);
-  /// The part of `fit` and `update` after fit_data: runs the strategy of
-  /// `options` around runs of its optimizer, writes the result back unless
-  /// there is no gain, and stores the fit state: lambda, sigma, optimizer,
-  /// learning rate and the Adam state `st` (empty for the other optimizers,
-  /// which clears the stored one).
-  FitReport run_fit(FitData& d, const FitOptions& options, AdamState& st);
-
-  /// Cut every tree to its kept level: tree t keeps its first k_t splits and the
-  /// level-basis leaves from_level_basis(u_t, k_t) as float32 (times sigma); a
-  /// tree with k_t = 0 is removed and its u_0 (one value per output) is added
-  /// to the bias. `u` and `bias` are in fit units, laid out as in PruneResult.
-  /// Returns the number of removed trees.
-  uint32_t cut_to_levels(const std::vector<double>& u, const std::vector<uint32_t>& levels,
-                         const std::vector<double>& bias, double sigma);
 
   /// The bytes a tree of depth k adds to to_bytes() in the current leaf type:
   /// its depth, k splits, 2^k * K leaves and, for Int8, its step.
@@ -462,19 +315,9 @@ class ObliviousTreeEnsemble {
   std::vector<uint8_t> split_arg_;
   std::vector<float> leaves_;  // tree t: 2^depth[t] x K, leaf-major (j*K + k)
   LeafType leaf_type_ = LeafType::float32;
-  std::vector<int8_t> leaves_q_;                                  // Int8: the quantized leaves, same layout as leaves_
-  std::vector<float> leaf_scale_;                                 // Int8: the step of each tree (leaf value = q * step)
-  std::vector<double> bias_;                                      // K
-  double fit_lambda_ = std::numeric_limits<double>::quiet_NaN();  // lambda of the last fit
-
-  // Fit state for `update`: the sigma, optimizer and learning rate of the last
-  // fit, and the Adam state it ended with (empty when the optimizer was not Adam).
-  double fit_sigma_ = std::numeric_limits<double>::quiet_NaN();
-  uint8_t fit_optimizer_ = 0;  // OptimizerKind of the last fit
-  double fit_learning_rate_ = 0.0;
-  int64_t adam_t_ = 0;
-  std::vector<double> adam_m_;
-  std::vector<double> adam_v_;
+  std::vector<int8_t> leaves_q_;   // Int8: the quantized leaves, same layout as leaves_
+  std::vector<float> leaf_scale_;  // Int8: the step of each tree (leaf value = q * step)
+  std::vector<double> bias_;       // K
 
   // Derived, not serialized: shared by the copies of this ensemble, replaced as
   // a whole by rebuild_derived.

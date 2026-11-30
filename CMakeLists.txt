@@ -32,7 +32,7 @@ add_library(boxwood STATIC
   src/io/serialize.cpp
   src/fit/optimize.cpp
   src/fit/prune.cpp
-  src/fit/ensemble_fit.cpp)
+  src/fit/refinable.cpp)
 target_compile_features(boxwood PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(boxwood PUBLIC Threads::Threads)

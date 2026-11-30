@@ -35,6 +35,11 @@ best holdout loss (early stopping acts as the regulariser). `fixed` uses the giv
 With a holdout every strategy also compares with the start: if no run is strictly better on the holdout, the
 model is left untouched (`no_gain`).
 
+The C++ core fits one \(\lambda\) per call (`RefinableEnsemble::fit`); the strategies are Python
+(`boxwood/strategies.py`): they call the core once per \(\lambda\), anchored at the leaves before the strategy,
+and compare the runs. A run starts from the stored leaves of the previous one; with int8 leaves the runs use
+float32 leaves and the result is quantized once, at the end.
+
 ## TreeNewton
 
 Let \(g_i, h_i\) be the first and second derivative of the loss at observation \(i\). Every observation is in exactly one leaf
@@ -60,6 +65,6 @@ without the exact per-tree curvature.
 
 ## Exactness
 
-All sums are float64. The features are read once per fit, to compute the leaf index of every observation in every tree;
+All sums are float64. The features are read once per call of the core, to compute the leaf index of every observation in every tree;
 all passes then read these indices (one byte per observation and tree), so the features can be memory-mapped. The fitted
 values are written back as float32 leaves (or quantized to int8).

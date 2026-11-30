@@ -1,13 +1,13 @@
 #pragma once
 
 // The data of a leaf refit (FitData, in float64 and fit units), the losses, one
-// pass over the observations, and run_strategy, the entry point of the fit.
+// pass over the observations, and minimize, which runs an optimizer on it.
 
 #include <cstdint>
 #include <span>
 #include <vector>
 
-#include "boxwood/ensemble.hpp"
+#include "boxwood/refinable.hpp"
 
 namespace boxwood {
 
@@ -55,14 +55,6 @@ struct FitData {
   StopRule stop;
   FitObservations train;
   FitObservations hold;  // n = 0: no holdout
-};
-
-/// Adam's optimizer state: the step count and the first and second moments,
-/// one value per parameter. Empty moments mean a fresh start.
-struct AdamState {
-  int64_t t = 0;
-  std::vector<double> m;
-  std::vector<double> v;
 };
 
 // ---------------------------------------------------------------------------
@@ -158,16 +150,21 @@ auto with_loss(Task task, Fn fn) -> decltype(fn(Squared{})) {
   return decltype(fn(Squared{})){};
 }
 
-/// Runs the strategy of `options` around runs of its optimizer, which read
-/// lambda and the stop rule from `d` (set here before each run) and Adam's
-/// state from `st`. `theta` starts at the anchor (the leaves before the call)
-/// and every run warm-starts from the previous one; the anchor stays the same
-/// for all lambdas.
-/// On return `theta` holds the parameters to write back and `fit_lambda` the λ
-/// of the best run (what `update` uses later). With a holdout a run improves
-/// only with a strictly lower holdout loss; if no run beats the start, the
-/// report says `no_gain` and `theta` stays at the start parameters.
-FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta, double& fit_lambda,
-                       AdamState& st);
+/// What one optimizer run did: J at the start and at the result, the iterations, and whether the relative drop
+/// of J ended it.
+struct RunResult {
+  double objective_start = 0.0;
+  double objective = 0.0;
+  int iterations = 0;
+  bool converged = false;
+};
+
+/// Runs `optimizer` on the fit `d` from `theta` until the stop rule of `d` ends it; `theta` then holds the result
+/// (with `use_holdout`: the iterate with the lowest holdout loss). Adam continues from the state in its struct and
+/// leaves its new state there.
+RunResult minimize(Task task, const FitData& d, Optimizer& optimizer, std::vector<double>& theta);
+
+/// The holdout's mean weighted loss (no penalty) at `theta`. Needs a holdout (d.hold.n > 0).
+double holdout_loss_at(Task task, const FitData& d, std::span<const double> theta);
 
 }  // namespace boxwood

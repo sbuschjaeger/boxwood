@@ -16,6 +16,7 @@ import pytest
 from conftest import catboost_json, train_catboost
 
 import boxwood as bw
+from conftest import refit
 from test_ensemble import assert_close, make_X, make_y
 
 
@@ -71,7 +72,7 @@ def test_budget_respected_and_prefixes(request, model_name, frac):
     orig = full.splits()
     B = max(1, int(total * frac))
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, strategy="fixed", lam=1.0, max_iter=5, split_budget=B)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1.0, max_iter=5, split_budget=B)
     assert rep["splits_used"] <= B
     pruned = ote.splits()
     assert rep["splits_used"] == sum(len(t) for t in pruned)
@@ -94,7 +95,7 @@ def test_max_bytes_respected(request, model_name, leaf_type, frac):
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js, leaf_type)
     size = len(ote.to_bytes())
     B = int(size * frac)
-    rep = ote.fit(X, y, strategy="fixed", lam=1.0, max_iter=5, max_bytes=B)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1.0, max_iter=5, max_bytes=B)
     assert len(ote.to_bytes()) <= B
     assert rep["splits_used"] < sum(len(t) for t in bw.ObliviousTreeEnsemble.from_catboost_json(js).splits())
     assert ote.info()["leaf_type"] == leaf_type
@@ -107,12 +108,12 @@ def test_max_bytes_of_the_model_keeps_it(num_model, leaf_type):
     js, X, y = num_model
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js, leaf_type)
     size, total = len(ote.to_bytes()), ote.info()["n_splits"]
-    rep = ote.fit(X, y, strategy="fixed", lam=1e12, max_iter=0, max_bytes=size)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1e12, max_iter=0, max_bytes=size)
     assert rep["splits_used"] == total
     assert len(ote.to_bytes()) == size
     # Removing all trees leaves the rest: the trees took tree_bytes of the model.
     trees = ote.info()["tree_bytes"]
-    ote.fit(X, y, strategy="fixed", lam=1e12, max_iter=0, max_bytes=size - trees)
+    ote, _ = refit(ote, X, y, strategy="fixed", lam=1e12, max_iter=0, max_bytes=size - trees)
     assert ote.info()["n_trees"] == 0
     assert len(ote.to_bytes()) == size - trees
 
@@ -121,9 +122,9 @@ def test_max_bytes_errors(num_model):
     js, X, y = num_model
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
     with pytest.raises(ValueError, match="not both"):
-        ote.fit(X, y, strategy="fixed", split_budget=5, max_bytes=10**6)
+        ote, _ = refit(ote, X, y, strategy="fixed", split_budget=5, max_bytes=10**6)
     with pytest.raises(ValueError, match="without trees"):
-        ote.fit(X, y, strategy="fixed", max_bytes=10)
+        ote, _ = refit(ote, X, y, strategy="fixed", max_bytes=10)
 
 # 2. A budget of all splits with a frozen leaf fit leaves the model unchanged.
 
@@ -133,7 +134,7 @@ def test_full_budget_identity(num_model):
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
     total = ote.info()["n_splits"]
     before = ote.predict_margin(X)
-    rep = ote.fit(X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=total)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=total)
     assert rep["splits_used"] == total
     assert rep["trees_removed"] == 0
     assert_close(ote.predict_margin(X), before, tol=1e-5)
@@ -177,7 +178,7 @@ def test_cut_leaves_are_group_means():
     X = np.random.default_rng(5).uniform(-2.0, 2.0, size=(200, 2)).astype(np.float32)
     y = np.zeros(len(X))  # unused: the leaf fit runs zero iterations
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(SINGLE_TREE_JS)
-    rep = ote.fit(X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=1)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=1)
     k = ote.info()["n_splits"]
     assert 0 < k < d, f"B=1 kept k={k}, expected a middle depth"
     assert rep["trees_removed"] == 0
@@ -205,11 +206,11 @@ def test_budget_is_hard_with_holdout(num_model):
     Xh = make_X(n=150, seed=99)
     yh = make_y("RMSE", Xh, seed=99)
     ote_p = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep_p = ote_p.fit(X, y, Xh, yh, strategy="path", max_iter=10, split_budget=1)
+    ote_p, rep_p = refit(ote_p, X, y, Xh, yh, strategy="path", max_iter=10, split_budget=1)
     assert rep_p["splits_used"] <= 1
     assert ote_p.info()["n_splits"] == rep_p["splits_used"]
     ote_u = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep_u = ote_u.fit(X, y, Xh, yh, strategy="path", max_iter=10)
+    ote_u, rep_u = refit(ote_u, X, y, Xh, yh, strategy="path", max_iter=10)
     assert rep_p["holdout_loss"] > rep_u["holdout_loss"]
 
 
@@ -219,7 +220,7 @@ def test_budget_is_hard_with_holdout(num_model):
 def test_removed_tree_folds_into_bias(one_tree):
     js, X, y = one_tree
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=0)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1e12, max_iter=0, split_budget=0)
     assert rep["trees_removed"] == 1
     assert ote.info()["n_trees"] == 0
     expected = _bias(js) + _stored_leaves(js).mean()
@@ -234,7 +235,7 @@ def test_removed_tree_folds_into_bias(one_tree):
 def test_pickle_round_trip(request, model_name):
     js, X, y = request.getfixturevalue(model_name)
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, strategy="fixed", lam=1.0, max_iter=3, split_budget=10)
+    ote, rep = refit(ote, X, y, strategy="fixed", lam=1.0, max_iter=3, split_budget=10)
     assert rep["splits_used"] <= 10
     data = ote.to_bytes()
     back = bw.ObliviousTreeEnsemble.from_bytes(data)

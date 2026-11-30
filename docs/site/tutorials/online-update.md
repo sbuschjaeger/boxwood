@@ -11,7 +11,7 @@ J(w, b) = \frac{1}{n_{\text{window}}} \sum_{i \in \text{window}} \ell\big(y_i, F
           + \frac{\lambda}{2} \lVert w - w_{\text{before}} \rVert^2 .
 \]
 
-\(\lambda\) is the strength of the last `fit` (`info()["fit_lambda"]`): it says how far one window may move the
+\(\lambda\) is the strength of the last `fit` (`lambda_`): it says how far one window may move the
 model. A large \(\lambda\) changes little per window; a small one follows the newest window closely and forgets
 fast.
 

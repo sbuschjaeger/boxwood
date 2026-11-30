@@ -21,7 +21,7 @@ they leave a choice open, this file decides. `.clang-format` and `.clang-tidy` e
 | Types: classes, structs, enums, aliases, concepts, type template parameters | `PascalCase`: every word starts with a capital letter, no underscores. An abbreviation is a word like any other | `ObliviousTreeEnsemble`, `KernelTables`, `OteView`, `CtrTable`, `Int8Leaves` |
 | Functions, variables, parameters, data members, namespaces | `snake_case` | `predict_margin`, `n_trees`, `border_heap` |
 | Private data members of a class | `snake_case_` with a trailing underscore, so an accessor can have the member's name | `tables_`, `n_outputs_` (read by `n_outputs()`) |
-| Members of a struct (all public) | `snake_case`, no suffix | `Batch::numeric`, `FitReport::objective` |
+| Members of a struct (all public) | `snake_case`, no suffix | `Batch::numeric`, `FitResult::objective` |
 | Constants (`constexpr`, `const` with static storage) | `snake_case`, like variables: `constexpr` already says it is a constant | `block_size`, `int8_tree_block` |
 | Enumerators | `snake_case` (enum classes only) | `LeafType::float32`, `Task::multiclass` |
 | Non-type template parameters | `snake_case` | `template <int n_tables>` |

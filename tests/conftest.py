@@ -53,3 +53,12 @@ def trained():
         return cache[name]
 
     return get
+
+
+
+def refit(ote, X, y, X_holdout=None, y_holdout=None, *, split_budget=None, max_bytes=None, **params):
+    """Refine `ote` in place: fit, or with a budget prune. Returns (ote, the report)."""
+    if split_budget is None and max_bytes is None:
+        return ote, ote.fit(X, y, X_holdout, y_holdout, **params).fit_report_
+    ote.prune(X, y, X_holdout, y_holdout, split_budget=split_budget, max_bytes=max_bytes, **params)
+    return ote, ote.prune_report_

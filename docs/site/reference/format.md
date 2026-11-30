@@ -1,7 +1,8 @@
 # Serialized format
 
-`to_bytes` writes, and `from_bytes` reads, one little-endian byte string (version 2). Pickle uses it, so this is
-also what a pickled `ObliviousTreeEnsemble` holds.
+`to_bytes` writes, and `from_bytes` reads, one little-endian byte string (version 3). It holds the model only: a
+pickled `ObliviousTreeEnsemble` holds these bytes plus the state of its last fit (λ, σ, the optimizer with Adam's
+moments, the reports).
 
 ## Layout
 
@@ -11,7 +12,7 @@ copied raw, so a round trip is bit-exact.
 | field | type | content |
 |---|---|---|
 | magic | 4 bytes | `BXWD` |
-| version | uint32 | 2 |
+| version | uint32 | 3 |
 | task | uint8 | 0 regression, 1 binary, 2 multiclass |
 | leaf type | uint8 | 0 float32, 1 int8 |
 | K | uint32 | number of outputs |
@@ -25,7 +26,6 @@ copied raw, so a round trip is bit-exact.
 | `depth`, `split_feature`, `split_kind`, `split_arg` | uint8[], uint32[], uint8[], uint8[] | the trees |
 | leaves | float[] (float32) or int8[] + float[] (int8: codes, one step per tree) | \(2^{d_t} \times K\) values per tree, leaf-major |
 | bias | double[] | K values |
-| fit state | double, double, uint8, double, int64, double[], double[] | λ, σ, optimizer and learning rate of the last fit; Adam's step count and moments |
 
 Derived tables (the border search trees, the CTR hash tables, the split conditions, the per-output leaf tables)
 are rebuilt when the bytes are loaded; they are not stored.
@@ -35,4 +35,6 @@ are rebuilt when the bytes are loaded; they are not stored.
 `from_bytes` checks the magic and the version, that every array fits the remaining bytes, that all counts agree
 (for example, the leaves match the tree depths), that every index is in range, that the CTR keys are ascending,
 and, for int8 leaves, that the steps of every block of 64 trees follow the int8 rule. Any violation raises
-`boxwood.Error` (`ValueError`). Bytes of another version are rejected.
+`boxwood.Error` (`ValueError`). Version 2 is read as well: it also held the state of the last fit after the bias
+(λ, σ, optimizer and learning rate as double, double, uint8, double; Adam's step count and moments as int64,
+double[], double[]), which `from_bytes` skips. Other versions are rejected.

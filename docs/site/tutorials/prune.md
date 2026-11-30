@@ -47,7 +47,7 @@ Now prune to a quarter of the 6,000 splits:
 
 ```python
 ote = bw.ObliviousTreeEnsemble.from_catboost(cb)
-report = ote.fit(X_train, y_train, X_hold, y_hold, strategy="path", split_budget=1500)
+report = ote.prune(X_train, y_train, X_hold, y_hold, split_budget=1500).prune_report_
 print(report["splits_used"], report["trees_removed"])   # 1500 748
 print(ote.info()["n_trees"])                             # 252
 print("pruned  ", rmse(ote.predict(X_test)[:, 0]))       # about 0.533

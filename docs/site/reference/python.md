@@ -7,6 +7,17 @@ directly (`import boxwood as bw; bw.ObliviousTreeEnsemble`).
 
 ::: boxwood.ensemble.ObliviousTreeEnsemble
 
+## Optimizers
+
+`boxwood.TreeNewton()`, `boxwood.GradientDescent()`, `boxwood.Adam()`
+:   The optimizers of the C++ core, for `optimizer=` of `fit`, `prune` and `update` (the names `"tree_newton"`,
+    `"gradient_descent"` and `"adam"` work as well). `GradientDescent` and `Adam` have a `learning_rate`
+    (defaults 1.0 and 0.01); `Adam` also its state `t`, `m` and `v`.
+
+## Strategies
+
+::: boxwood.strategies
+
 ## Estimators
 
 ::: boxwood.estimators.BoxwoodClassifier

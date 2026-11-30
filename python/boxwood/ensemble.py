@@ -1,12 +1,19 @@
 """The user-facing ensemble class around the native core ``boxwood._boxwood``."""
 
+import copy
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from boxwood import _boxwood
+from boxwood import _boxwood, strategies
+
+OPTIMIZERS = {
+    "tree_newton": _boxwood.TreeNewton,
+    "gradient_descent": _boxwood.GradientDescent,
+    "adam": _boxwood.Adam,
+}
 
 
 def category_strings(values) -> list[str]:
@@ -88,19 +95,25 @@ def _as_weights(w) -> np.ndarray:
 
 
 class ObliviousTreeEnsemble:
-    """An oblivious tree ensemble imported from CatBoost.
+    """An oblivious tree ensemble imported from CatBoost, which predicts and can be refined to data.
 
     In an oblivious tree all nodes of one level share the same split, so a tree of
     depth ``d`` (0 to 8) has ``2**d`` leaves and an observation's leaf index has one bit per
     level. Build an ensemble with :meth:`from_catboost`, :meth:`from_catboost_json`
     or :meth:`from_bytes`; it is not meant to be constructed directly.
+
+    Refinement keeps the splits: :meth:`fit` refits the leaf values and the bias, :meth:`prune` first cuts the trees
+    to a budget, :meth:`update` adapts the leaves to new data batch by batch. Each changes the ensemble and returns
+    it, with a report in ``fit_report_``, ``prune_report_`` or ``update_report_``. After a fit, ``lambda_``,
+    ``sigma_`` and ``optimizer_`` (with Adam's state) are what :meth:`update` continues with; ``pickle`` keeps
+    them, :meth:`to_bytes` holds the model only.
     """
 
     def __init__(self, inner: "_boxwood.Ensemble") -> None:
         """Wrap a native ensemble; prefer the ``from_*`` class methods.
 
         Args:
-            inner: The native ensemble to wrap.
+            inner: The native ensemble to wrap (copied into a native ``RefinableEnsemble`` if it is none).
         """
         self._set_inner(inner)
 
@@ -110,6 +123,8 @@ class ObliviousTreeEnsemble:
         Args:
             inner: The native ensemble to wrap.
         """
+        if not isinstance(inner, _boxwood.RefinableEnsemble):
+            inner = _boxwood.RefinableEnsemble(inner)
         self._inner = inner
         info = inner.info()
         # The columns never change after the import, so predict does not ask
@@ -305,156 +320,225 @@ class ObliviousTreeEnsemble:
         onehot[np.arange(labels.size), labels] = 1.0
         return onehot.ravel()
 
-    def fit(
-        self,
-        X,
-        y,
-        X_holdout=None,
-        y_holdout=None,
-        *,
-        strategy: str = "path",
-        lam: float | None = None,
-        optimizer: str = "tree_newton",
-        learning_rate: float = 0.0,
-        sample_weight=None,
-        holdout_weight=None,
-        max_iter: int = 200,
-        tol: float = 1e-3,
-        patience: int = 10,
-        split_budget: int | None = None,
-        max_bytes: int | None = None,
-        verbose: bool = False,
-    ) -> dict:
-        """Refit the leaf values and the bias, keeping the splits fixed.
+    def _data(self, X, y, weight):
+        """``(numeric, categorical, y, weight)`` as the core reads them; all empty for ``X = None``."""
+        if X is None:
+            empty = _as_weights(None)
+            cats = [_category_codes([]) for _ in self._cat_idx]
+            return np.empty((0, 0), dtype=np.float32), cats, empty, empty
+        numeric, cats = self._split_X(X)
+        return numeric, cats, self._prepare_y(y), _as_weights(weight)
 
-        Runs ``J(w, b) = mean weighted loss + (lam / 2) * ||w - a||^2`` where
-        ``a`` is the current leaf values (the anchor) and the bias is not
-        penalised. Everything is computed in float64 (regression on ``y /
-        std(y)``); the result is written back as float32 leaves and a float64
-        bias. The features are read once (with a budget twice), to compute
-        every observation's leaf index in every tree; the fit then holds these
-        ``n * n_trees`` bytes and the targets and weights. So ``X`` can be a ``numpy.memmap`` of data larger
-        than memory (an all-numeric float32 C-order array is read in place,
-        without a copy). For data that arrives over time, or does not fit even
-        so, use :meth:`update` window by window.
+    @staticmethod
+    def _optimizer(optimizer, learning_rate):
+        """A fresh optimizer object.
 
-        The strategy chooses the strength: ``"fixed"`` runs once with ``lam``;
-        ``"path"`` runs the warm-started path ``lam = 1e2, 1e1, ..., 1e-4``,
-        keeps the best run on the holdout and stops after two lambdas without
-        improvement; ``"early_stop"`` runs once with a small ``lam`` and keeps
-        the best iterate by holdout loss. With a holdout, a run that is not
-        strictly better than the start keeps the start parameters untouched
-        (``no_gain``). The lambda of the best run is stored in the ensemble and
-        reported as ``fit_lambda`` in :meth:`info`.
+        Args:
+            optimizer: A name of ``OPTIMIZERS``, or a ``boxwood.TreeNewton``, ``boxwood.Adam`` or
+                ``boxwood.GradientDescent`` (its learning rate is used, its state is not).
+            learning_rate: The learning rate instead of the optimizer's; ``None`` keeps it.
 
-        With ``split_budget = B`` the ensemble is first pruned to at most ``B``
-        split evaluations per observation (the sum of the kept tree depths): each tree
-        is written in the level basis, iterative hard thresholding picks the
-        kept levels under the fit objective, the trees are cut to them and the
-        leaf values are then refit as above. ``max_bytes = M`` prunes the same
-        way to at most ``M`` bytes of :meth:`to_bytes` in the current leaf
-        type (a level then costs its bytes instead of one split). A budget is
-        a hard limit: the pruned ensemble is kept even when the holdout loss
-        is worse than without pruning.
+        Raises:
+            ValueError: If the optimizer name is unknown.
+        """
+        if isinstance(optimizer, str):
+            if optimizer not in OPTIMIZERS:
+                raise ValueError(f"unknown optimizer {optimizer!r}; use {', '.join(OPTIMIZERS)}")
+            opt = OPTIMIZERS[optimizer]()
+        else:
+            opt = type(optimizer)()
+            if hasattr(opt, "learning_rate"):
+                opt.learning_rate = optimizer.learning_rate
+        if learning_rate is not None and hasattr(opt, "learning_rate"):
+            opt.learning_rate = learning_rate
+        return opt
+
+    @staticmethod
+    def _check(X_holdout, y_holdout, strategy) -> None:
+        """Check the settings before any data is read.
+
+        Raises:
+            ValueError: If the strategy is unknown or needs a holdout and there is none, or only one of
+                ``X_holdout`` and ``y_holdout`` is given.
+        """
+        if (X_holdout is None) != (y_holdout is None):
+            raise ValueError("give both X_holdout and y_holdout, or neither")
+        if strategy not in strategies.STRATEGIES:
+            raise ValueError(f"unknown strategy {strategy!r}; use {', '.join(strategies.STRATEGIES)}")
+        if strategy in strategies.NEEDS_HOLDOUT and X_holdout is None:
+            raise ValueError(f"the {strategy} strategy needs a holdout")
+
+    def _refit(self, train, X_holdout, y_holdout, holdout_weight, strategy, lam, optimizer, max_iter, tol,
+               patience, sigma, verbose) -> dict:
+        """Run ``strategy`` on the native ensemble and keep its result; returns the report."""
+        hold = self._data(X_holdout, y_holdout, holdout_weight)
+
+        def fit_once(model, lam_i, use_holdout, anchor):
+            return model.fit(*train, *hold, optimizer, lam_i, max_iter, tol, use_holdout, patience, sigma, anchor)
+
+        # The runs of a strategy start from the result of the previous one: with int8 leaves they run on float32
+        # leaves (int8 values are exact in float32) and the result is quantized once, at the end.
+        model = self._inner
+        int8 = model.info()["leaf_type"] == "int8"
+        if int8:
+            model = copy.copy(model)
+            model.set_leaf_type("float32")
+        model, report, self.lambda_ = strategies.run(strategy, lam, model, fit_once, X_holdout is not None, verbose)
+        if int8:
+            model.set_leaf_type("int8")
+        self._inner, self.optimizer_, self.sigma_ = model, optimizer, report.pop("sigma")
+        report["splits_used"] = model.info()["n_splits"]
+        report["trees_removed"] = 0
+        return report
+
+    def fit(self, X, y, X_holdout=None, y_holdout=None, *, strategy: str = "path", lam: float | None = None,
+            optimizer="tree_newton", learning_rate: float | None = None, sample_weight=None, holdout_weight=None,
+            max_iter: int = 200, tol: float = 1e-3, patience: int = 10, sigma: float | None = None,
+            verbose: bool = False) -> "ObliviousTreeEnsemble":
+        """Refit the leaf values and the bias, keeping the splits.
+
+        Minimizes ``J(w, b) = mean weighted loss + (lam / 2) * ||w - a||^2`` where ``a`` is the leaf values
+        before the call (the anchor) and the bias is not penalized. Everything is computed in float64 (regression
+        on ``y / sigma``); the result is stored in the ensemble's leaf type. The features are read once per run
+        of the core, to compute every observation's leaf index in every tree (``n * n_trees`` bytes), so ``X``
+        can be a ``numpy.memmap`` (an all-numeric float32 C-order array is read in place, without a copy). For
+        data that arrives over time, or does not fit even so, use :meth:`update` batch by batch.
+
+        The strategy chooses the strength (see ``boxwood.strategies``): ``"path"`` runs the warm-started path
+        ``lam = 1e2, 1e1, ..., 1e-4``, keeps the best run on the holdout and stops after two lambdas without
+        improvement; ``"early_stop"`` runs once with ``lam`` and keeps the best step by holdout loss; ``"fixed"``
+        runs once with ``lam``. With a holdout, a run that is not strictly better than the start keeps the start
+        untouched (``no_gain``).
 
         Args:
             X: The training features (see :meth:`predict`).
-            y: The training target (see :meth:`_prepare_y` for the per-task
-                shape).
-            X_holdout: Optional holdout features; required by ``"path"`` and
-                ``"early_stop"``.
+            y: The training target (see :meth:`_prepare_y` for the per-task shape).
+            X_holdout: Optional holdout features; required by ``"path"`` and ``"early_stop"``.
             y_holdout: The holdout target, same shape rules as ``y``.
             strategy: ``"path"`` (default), ``"early_stop"`` or ``"fixed"``.
-            lam: The penalty strength; ``None`` means 1.0 for ``"fixed"`` and
-                1e-4 for ``"early_stop"``; ``"path"`` ignores it.
-            optimizer: ``"tree_newton"``, ``"adam"`` or ``"gradient_descent"``.
-            learning_rate: The step size; 0 uses the optimizer's default.
-            sample_weight: Optional per-observation weights (``n`` values,
-                non-negative).
+            lam: The penalty strength; ``None`` means 1.0 for ``"fixed"`` and 1e-4 for ``"early_stop"``;
+                ``"path"`` ignores it.
+            optimizer: ``"tree_newton"``, ``"adam"`` or ``"gradient_descent"``, or a ``boxwood.TreeNewton``,
+                ``boxwood.Adam`` or ``boxwood.GradientDescent`` (its learning rate is used, its state is not).
+            learning_rate: The step size of Adam and gradient descent; ``None`` uses the optimizer's.
+            sample_weight: Optional per-observation weights (``n`` values, non-negative).
             holdout_weight: Optional per-observation weights of the holdout.
-            max_iter: Maximum number of iterations per run.
+            max_iter: Maximum number of steps per run.
             tol: Relative objective drop that counts as converged.
-            patience: Holdout iterations without improvement before stopping.
-            split_budget: Optional cap on the split evaluations per observation after
-                pruning; ``None`` (default) does not prune.
-            max_bytes: Optional cap on the size of :meth:`to_bytes` after
-                pruning, without the state of online updates with Adam;
-                ``None`` (default) does not prune. Not together with
-                ``split_budget``.
-            verbose: Print one line per optimizer run (its lambda, objective,
-                holdout loss and iterations) to stderr while the fit runs.
+            patience: Steps without a lower holdout loss before ``"early_stop"`` stops.
+            sigma: The scale of a regression target; ``None`` uses the weighted standard deviation of ``y``.
+            verbose: Print one line per run (its lambda, objective, holdout loss and steps) to stderr.
 
         Returns:
-            A dict with ``objective_start`` (J at the anchor), ``objective``
-            (J at the returned parameters), ``holdout_loss`` (NaN without a
-            holdout), ``iterations``, ``converged``, ``lambda`` (the strength
-            of the returned parameters, NaN with no gain), ``no_gain``,
-            ``holdout_loss_start`` (holdout loss of the start parameters, NaN
-            without a holdout), ``path`` (one dict per run with ``lambda``,
-            ``objective``, ``holdout_loss`` and ``iterations``),
-            ``splits_used`` (the sum of the tree depths after the fit) and
-            ``trees_removed`` (the number of trees the cut removed).
+            The ensemble, with ``fit_report_``: a dict with ``objective_start`` (J at the start), ``objective``
+            (J at the result), ``holdout_loss`` and ``holdout_loss_start`` (NaN without a holdout),
+            ``iterations``, ``converged``, ``lambda`` (of the result, NaN with no gain), ``no_gain``, ``path``
+            (one dict per run with ``lambda``, ``objective``, ``holdout_loss`` and ``iterations``),
+            ``splits_used`` (the sum of the tree depths) and ``trees_removed`` (0). Objectives and losses are in
+            the units of the fit (regression: ``y / sigma``).
 
         Raises:
-            ValueError: If the strategy or optimizer name is unknown,
-                ``"path"`` or ``"early_stop"`` is used without a holdout, a
-                target or weight has the wrong length, a weight is negative,
-                ``lam`` or ``learning_rate`` is negative, a holdout is
-                requested without observations, both budgets are given, or
-                ``max_bytes`` is smaller than the model without trees.
+            ValueError: If the strategy or optimizer is unknown, ``"path"`` or ``"early_stop"`` has no holdout,
+                a target or weight has the wrong length, a weight is negative, ``lam``, ``sigma`` or a learning
+                rate is out of range, or only one of ``X_holdout`` and ``y_holdout`` is given.
         """
-        if lam is None:
-            lam = 1.0 if strategy == "fixed" else 1e-4
-        if X_holdout is not None:
-            hold_num, hold_cats = self._split_X(X_holdout)
-            hold_y = self._prepare_y(y_holdout)
-            hold_w = _as_weights(holdout_weight)
-        else:
-            hold_num = np.empty((0, 0), dtype=np.float32)
-            hold_cats = [_category_codes([]) for _ in range(self.info()["n_categorical"])]
-            hold_y = hold_w = _as_weights(None)
-        numeric, cats = self._split_X(X)
-        y_arr = self._prepare_y(y)
-        w_arr = _as_weights(sample_weight)
-        return self._inner.fit(
-            numeric, cats, y_arr, w_arr, hold_num, hold_cats, hold_y, hold_w,
-            lam, optimizer, learning_rate, max_iter, tol, patience, strategy, split_budget, max_bytes, verbose,
-        )
+        self._check(X_holdout, y_holdout, strategy)
+        opt = self._optimizer(optimizer, learning_rate)
+        lam = (1.0 if strategy == "fixed" else 1e-4) if lam is None else lam
+        train = self._data(X, y, sample_weight)
+        self.fit_report_ = self._refit(train, X_holdout, y_holdout, holdout_weight, strategy, lam, opt, max_iter,
+                                       tol, patience, sigma, verbose)
+        return self
 
-    def update(self, X, y, steps: int = 1, sample_weight=None) -> dict:
-        """Adapt the leaf values and the bias to a window of new data.
+    def prune(self, X, y, X_holdout=None, y_holdout=None, *, split_budget: int | None = None,
+              max_bytes: int | None = None, strategy: str = "path", lam: float | None = None,
+              optimizer="tree_newton", learning_rate: float | None = None, sample_weight=None,
+              holdout_weight=None, max_iter: int = 200, tol: float = 1e-3, patience: int = 10,
+              sigma: float | None = None, verbose: bool = False) -> "ObliviousTreeEnsemble":
+        """Cut the trees to a budget, then refit the leaves as :meth:`fit` does.
 
-        The call for data that arrives over time, or that is too large for
-        one :meth:`fit`: one call per window, for example per chunk of a
-        stream or per slice of a memory-mapped array. Runs ``steps``
-        iterations of the optimizer of the last
-        :meth:`fit` (with its learning rate) on the objective of that fit
-        over the window: the anchor is the current leaf values, ``lam`` and
-        ``sigma`` are the stored ``fit_lambda`` and ``fit_sigma`` -- never
-        recomputed from the window, so the units stay those of the fit. Adam
-        continues from the state stored in the ensemble and stores its new
-        state there. Splits, borders and CTR tables stay fixed.
+        Each tree is written in the level basis (a leaf value is the sum of one value per node on its path),
+        iterative hard thresholding of the objective with ``lam`` chooses the levels each tree keeps, and the
+        trees are cut to them; a tree cut to no level goes into the bias. A budget is a hard limit: the cut
+        ensemble is kept even when the holdout loss is worse than without the cut.
 
         Args:
-            X: The window features (see :meth:`predict`).
-            y: The window target, same shape rules as in :meth:`fit`.
-            steps: Number of optimizer iterations; must be >= 1.
-            sample_weight: Optional per-observation weights (``n`` values,
-                non-negative).
+            X: The training features; the cut reads them and ``y`` only.
+            y: The training target.
+            X_holdout: Optional holdout features, as in :meth:`fit`.
+            y_holdout: The holdout target.
+            split_budget: At most this many split evaluations per observation (the sum of the kept tree depths).
+            max_bytes: At most this many bytes of :meth:`to_bytes` (a level then costs its bytes in the current
+                leaf type). Give exactly one of the two budgets.
+            strategy: As in :meth:`fit`.
+            lam: As in :meth:`fit`; also the lambda of the cut.
+            optimizer: As in :meth:`fit`.
+            learning_rate: As in :meth:`fit`.
+            sample_weight: As in :meth:`fit`.
+            holdout_weight: As in :meth:`fit`.
+            max_iter: As in :meth:`fit`; also limits the iterations of the cut.
+            tol: As in :meth:`fit`; also ends the cut.
+            patience: As in :meth:`fit`.
+            sigma: As in :meth:`fit`.
+            verbose: As in :meth:`fit`.
 
         Returns:
-            A dict with ``objective_start`` (the window objective at the
-            leaf values before the call), ``objective`` (after the steps)
-            and ``steps``.
+            The ensemble, with ``prune_report_``: the report of :meth:`fit` with ``trees_removed``, the number of
+            trees the cut removed.
 
         Raises:
-            ValueError: If no :meth:`fit` happened before, ``steps`` < 1,
-                or a target or weight has the wrong length.
+            ValueError: As :meth:`fit`, and if not exactly one budget is given or ``max_bytes`` is smaller than the
+                ensemble without trees.
         """
-        numeric, cats = self._split_X(X)
-        y_arr = self._prepare_y(y)
-        w_arr = _as_weights(sample_weight)
-        return self._inner.update(numeric, cats, y_arr, w_arr, steps)
+        if (split_budget is None) == (max_bytes is None):
+            raise ValueError("give split_budget or max_bytes, not both")
+        self._check(X_holdout, y_holdout, strategy)
+        opt = self._optimizer(optimizer, learning_rate)
+        lam = (1.0 if strategy == "fixed" else 1e-4) if lam is None else lam
+        train = self._data(X, y, sample_weight)
+        removed = self._inner.prune(*train, lam, split_budget, max_bytes, max_iter, tol, sigma)
+        report = self._refit(train, X_holdout, y_holdout, holdout_weight, strategy, lam, opt, max_iter, tol,
+                             patience, sigma, verbose)
+        report["trees_removed"] = removed
+        self.prune_report_ = report
+        return self
+
+    def update(self, X, y, steps: int = 1, sample_weight=None, *, lam: float | None = None, optimizer=None,
+               learning_rate: float | None = None, sigma: float | None = None) -> "ObliviousTreeEnsemble":
+        """Adapt the leaf values and the bias to a batch of new data.
+
+        The call for data that arrives over time, or that is too large for one :meth:`fit`: one call per batch.
+        Runs exactly ``steps`` steps of the optimizer, anchored at the leaf values before the call. By default
+        it continues the last fit: its ``lambda_``, ``sigma_`` (never computed from the batch, so all batches
+        have the units of the fit) and ``optimizer_`` (Adam continues from its state). Without a fit before:
+        lambda 1.0, sigma 1 and Tree-Newton.
+
+        Args:
+            X: The batch features (see :meth:`predict`).
+            y: The batch target, same shape rules as in :meth:`fit`.
+            steps: Number of optimizer steps; must be >= 1.
+            sample_weight: Optional per-observation weights.
+            lam: The penalty strength instead of ``lambda_``.
+            optimizer: A fresh optimizer instead of ``optimizer_`` (as in :meth:`fit`).
+            learning_rate: The learning rate of a fresh optimizer.
+            sigma: The scale of a regression target instead of ``sigma_``.
+
+        Returns:
+            The ensemble, with ``update_report_``: a dict with ``objective_start`` (the batch objective at the
+            leaf values before the call), ``objective`` (after the steps) and ``steps``.
+
+        Raises:
+            ValueError: If ``steps`` < 1, a target or weight has the wrong length, a weight is negative, or
+                ``lam``, ``sigma`` or a learning rate is out of range.
+        """
+        if optimizer is not None or learning_rate is not None or not hasattr(self, "optimizer_"):
+            self.optimizer_ = self._optimizer(optimizer or "tree_newton", learning_rate)
+        self.lambda_ = lam if lam is not None else getattr(self, "lambda_", 1.0)
+        self.sigma_ = sigma if sigma is not None else getattr(self, "sigma_", None)
+        r = self._inner.update(*self._data(X, y, sample_weight), self.optimizer_, self.lambda_, steps, self.sigma_)
+        self.sigma_ = r["sigma"]
+        self.update_report_ = dict(objective_start=r["objective_start"], objective=r["objective"], steps=steps)
+        return self
 
     def splits(self) -> "list[list[tuple[str, int, str, int]]]":
         """The splits of every tree, for inspection.
@@ -560,12 +644,8 @@ class ObliviousTreeEnsemble:
             (the bytes of :meth:`to_bytes` the trees take; the rest is the
             input encoding, the bias and the header), ``leaf_type``
             (``"float32"`` or ``"int8"``),
-            ``numeric_flat_index`` / ``categorical_flat_index`` (the CatBoost
-            column of every numeric / categorical feature), ``fit_lambda``
-            (the strength of the last :meth:`fit`, NaN before the first one),
-            ``fit_sigma`` (the scale of the last fit, 1 for classification,
-            NaN before the first one) and ``fit_optimizer`` (the name of the
-            optimizer of the last fit, ``""`` before the first one).
+            and ``numeric_flat_index`` / ``categorical_flat_index`` (the
+            CatBoost column of every numeric / categorical feature).
         """
         return self._inner.info()
 
@@ -596,21 +676,36 @@ class ObliviousTreeEnsemble:
         """
         return cls(_boxwood.Ensemble.from_bytes(data))
 
-    def __getstate__(self) -> bytes:
-        """The serialized model, so ``pickle`` and ``joblib`` work.
+    def __getstate__(self) -> dict:
+        """The model bytes and the fit state, so ``pickle`` and ``joblib`` work.
 
         Returns:
-            The same bytes as :meth:`to_bytes`.
+            The attributes, with the native ensemble as :meth:`to_bytes` and the optimizer as its name, settings
+            and state.
         """
-        return self.to_bytes()
+        state = {k: v for k, v in self.__dict__.items() if k not in ("_inner", "_num_idx", "_cat_idx")}
+        state["model"] = self.to_bytes()
+        if "optimizer_" in state:
+            opt = state["optimizer_"]
+            state["optimizer_"] = (type(opt).__name__, {k: copy.copy(getattr(opt, k))
+                                                        for k in ("learning_rate", "t", "m", "v") if hasattr(opt, k)})
+        return state
 
-    def __setstate__(self, state: bytes) -> None:
-        """Rebuild the ensemble from :meth:`__getstate__` output.
+    def __setstate__(self, state) -> None:
+        """Rebuild the ensemble from :meth:`__getstate__` output (or, from older versions, the model bytes).
 
         Args:
-            state: The bytes produced by :meth:`__getstate__`.
+            state: What :meth:`__getstate__` returned.
 
         Raises:
             ValueError: If the bytes are damaged or of another version.
         """
-        self._set_inner(_boxwood.Ensemble.from_bytes(state))
+        state = {"model": state} if isinstance(state, bytes) else dict(state)
+        self._set_inner(_boxwood.Ensemble.from_bytes(state.pop("model")))
+        if "optimizer_" in state:
+            name, values = state["optimizer_"]
+            opt = {cls.__name__: cls for cls in OPTIMIZERS.values()}[name]()
+            for k, v in values.items():
+                setattr(opt, k, v)
+            state["optimizer_"] = opt
+        self.__dict__.update(state)

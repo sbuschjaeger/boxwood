@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -19,6 +20,7 @@
 #include <nanobind/stl/vector.h>
 
 #include "boxwood/ensemble.hpp"
+#include "boxwood/refinable.hpp"
 
 namespace nb = nanobind;
 using namespace boxwood;
@@ -45,32 +47,6 @@ const char* task_name(Task t) {
 const char* source_name(uint8_t source) { return source == 0 ? "numeric" : source == 1 ? "onehot" : "ctr"; }
 
 const char* leaf_type_name(LeafType t) { return t == LeafType::int8 ? "int8" : "float32"; }
-
-/// The FitReport as the dict the Python layer returns.
-nb::dict report_dict(const FitReport& r) {
-  nb::dict d;
-  d["objective_start"] = r.objective_start;
-  d["objective"] = r.objective;
-  d["holdout_loss"] = r.holdout_loss;
-  d["iterations"] = r.iterations;
-  d["converged"] = r.converged;
-  d["lambda"] = r.lambda;
-  d["no_gain"] = r.no_gain;
-  d["holdout_loss_start"] = r.holdout_loss_start;
-  d["splits_used"] = r.splits_used;
-  d["trees_removed"] = r.trees_removed;
-  nb::list path;
-  for (const PathStep& s : r.path) {
-    nb::dict e;
-    e["lambda"] = s.lambda;
-    e["objective"] = s.objective;
-    e["holdout_loss"] = s.holdout_loss;
-    e["iterations"] = s.iterations;
-    path.append(e);
-  }
-  d["path"] = path;
-  return d;
-}
 
 /// The categorical columns as Python passes them, dictionary-encoded: per
 /// categorical feature a pair (n uint32 codes, the list of distinct strings);
@@ -117,32 +93,42 @@ Batch make_batch(const Input& x, const CatSpans& cat, const Vec& y, const Vec& w
   return b;
 }
 
-/// The optimizer named `name` (the names of optimizer_name).
-OptimizerKind optimizer_kind(std::string_view name) {
-  for (const OptimizerKind k : {OptimizerKind::tree_newton, OptimizerKind::adam, OptimizerKind::gradient_descent}) {
-    if (name == optimizer_name(k)) return k;
+/// The FitResult as a dict.
+nb::dict result_dict(const FitResult& r) {
+  nb::dict d;
+  d["objective_start"] = r.objective_start;
+  d["objective"] = r.objective;
+  d["holdout_loss_start"] = r.holdout_loss_start;
+  d["holdout_loss"] = r.holdout_loss;
+  d["sigma"] = r.sigma;
+  d["iterations"] = r.iterations;
+  d["converged"] = r.converged;
+  return d;
+}
+
+/// Calls f(Optimizer&) with the optimizer object `obj` (a TreeNewton, GradientDescent or Adam) and, for Adam,
+/// moves the new state back into `obj`.
+template <class F>
+auto with_optimizer(nb::handle obj, F f) {
+  if (nb::isinstance<Adam>(obj)) {
+    Adam& adam = nb::cast<Adam&>(obj);
+    Optimizer o = std::move(adam);
+    struct MoveBack {  // also when f throws
+      Adam& adam;
+      Optimizer& o;
+      ~MoveBack() { adam = std::get<Adam>(std::move(o)); }
+    } move_back{adam, o};
+    return f(o);
   }
-  throw nb::value_error("unknown optimizer; use tree_newton, adam or gradient_descent");
-}
-
-/// The strategy named `name`: "fixed", "path" or "early_stop".
-Strategy strategy_kind(std::string_view name) {
-  if (name == "fixed") return Strategy::fixed;
-  if (name == "path") return Strategy::path;
-  if (name == "early_stop") return Strategy::early_stop;
-  throw nb::value_error("unknown strategy; use fixed, path or early_stop");
-}
-
-/// The options of a fit; the strategy decides whether a run stops on the holdout.
-FitOptions make_options(double lam, std::string_view optimizer, double learning_rate, int max_iter, double tol,
-                        int patience, std::string_view strategy, std::optional<uint32_t> split_budget,
-                        std::optional<uint64_t> max_bytes, bool verbose) {
-  FitOptions opt{lam, optimizer_kind(optimizer), learning_rate, StopRule{max_iter, tol, false, patience},
-                 strategy_kind(strategy)};
-  opt.split_budget = split_budget;
-  opt.max_bytes = max_bytes;
-  opt.verbose = verbose;
-  return opt;
+  if (nb::isinstance<GradientDescent>(obj)) {
+    Optimizer o = nb::cast<GradientDescent>(obj);
+    return f(o);
+  }
+  if (nb::isinstance<TreeNewton>(obj)) {
+    Optimizer o = TreeNewton{};
+    return f(o);
+  }
+  throw nb::type_error("optimizer must be a TreeNewton, GradientDescent or Adam");
 }
 
 /// Runs `method` of `self` on the observations `x` with the GIL released, into a fresh
@@ -205,46 +191,6 @@ NB_MODULE(_boxwood, m) {
             return compute(self, &ObliviousTreeEnsemble::leaf_index, x, categorical, self.n_trees());
           },
           nb::arg("X"), nb::arg("categorical"))
-      .def(
-          "fit",
-          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, Input x_hold,
-             CatColumns categorical_hold, Vec y_hold, Vec weight_hold, double lam, std::string_view optimizer,
-             double learning_rate, int max_iter, double tol, int patience, std::string_view strategy,
-             std::optional<uint32_t> split_budget, std::optional<uint64_t> max_bytes, bool verbose) {
-            const CatSpans cat = make_cat_spans(categorical);
-            const CatSpans hcat = make_cat_spans(categorical_hold);
-            const Batch train = make_batch(x, cat, y, weight);
-            const Batch hold = make_batch(x_hold, hcat, y_hold, weight_hold);
-            const FitOptions opt = make_options(lam, optimizer, learning_rate, max_iter, tol, patience, strategy,
-                                                split_budget, max_bytes, verbose);
-            FitReport r;
-            {
-              nb::gil_scoped_release release;
-              r = self.fit(train, hold, opt);
-            }
-            return report_dict(r);
-          },
-          nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("X_hold"),
-          nb::arg("categorical_hold"), nb::arg("y_hold"), nb::arg("weight_hold"), nb::arg("lam"), nb::arg("optimizer"),
-          nb::arg("learning_rate"), nb::arg("max_iter"), nb::arg("tol"), nb::arg("patience"), nb::arg("strategy"),
-          nb::arg("split_budget"), nb::arg("max_bytes"), nb::arg("verbose"))
-      .def(
-          "update",
-          [](ObliviousTreeEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, int steps) {
-            const CatSpans cat = make_cat_spans(categorical);
-            const Batch window = make_batch(x, cat, y, weight);
-            UpdateReport r;
-            {
-              nb::gil_scoped_release release;
-              r = self.update(window, steps);
-            }
-            nb::dict d;
-            d["objective_start"] = r.objective_start;
-            d["objective"] = r.objective;
-            d["steps"] = r.steps;
-            return d;
-          },
-          nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("steps"))
       .def("set_backend", &ObliviousTreeEnsemble::set_backend, nb::arg("name"))
       .def("set_threads", &ObliviousTreeEnsemble::set_threads, nb::arg("n"))
       .def(
@@ -273,9 +219,6 @@ NB_MODULE(_boxwood, m) {
              d["leaf_type"] = nb::str(leaf_type_name(i.leaf_type));
              d["numeric_flat_index"] = nb::cast(i.numeric_flat_index);
              d["categorical_flat_index"] = nb::cast(i.categorical_flat_index);
-             d["fit_lambda"] = i.fit_lambda;
-             d["fit_sigma"] = i.fit_sigma;
-             d["fit_optimizer"] = i.fit_optimizer;
              return d;
            })
       .def(
@@ -289,5 +232,71 @@ NB_MODULE(_boxwood, m) {
           },
           nb::arg("tree"))
       .def("leaves", &ObliviousTreeEnsemble::leaves, nb::arg("tree"))
-      .def("bias", &ObliviousTreeEnsemble::bias);
+      .def("bias", &ObliviousTreeEnsemble::bias)
+      .def("__copy__", [](const ObliviousTreeEnsemble& self) { return ObliviousTreeEnsemble(self); });
+
+  nb::class_<TreeNewton>(m, "TreeNewton").def(nb::init<>());
+  nb::class_<GradientDescent>(m, "GradientDescent")
+      .def(nb::init<>())
+      .def_rw("learning_rate", &GradientDescent::learning_rate);
+  nb::class_<Adam>(m, "Adam")
+      .def(nb::init<>())
+      .def_rw("learning_rate", &Adam::learning_rate)
+      .def_rw("t", &Adam::t)
+      .def_rw("m", &Adam::m)
+      .def_rw("v", &Adam::v);
+
+  nb::class_<RefinableEnsemble, ObliviousTreeEnsemble>(m, "RefinableEnsemble")
+      .def(nb::init<ObliviousTreeEnsemble>(), nb::arg("model"))
+      .def("__copy__", [](const RefinableEnsemble& self) { return RefinableEnsemble(self); })
+      .def_prop_ro("sigma", &RefinableEnsemble::sigma)
+      .def(
+          "fit",
+          [](RefinableEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, Input x_hold,
+             CatColumns categorical_hold, Vec y_hold, Vec weight_hold, nb::handle optimizer, double lam, int max_iter,
+             double tol, bool use_holdout, int patience, std::optional<double> sigma,
+             const ObliviousTreeEnsemble* anchor) {
+            const CatSpans cat = make_cat_spans(categorical);
+            const CatSpans hcat = make_cat_spans(categorical_hold);
+            const Batch data = make_batch(x, cat, y, weight);
+            const Batch hold = make_batch(x_hold, hcat, y_hold, weight_hold);
+            const StopRule stop{max_iter, tol, use_holdout, patience};
+            const FitResult r = with_optimizer(optimizer, [&](Optimizer& o) {
+              nb::gil_scoped_release release;
+              return self.fit(data, hold, o, lam, stop, sigma, anchor);
+            });
+            return result_dict(r);
+          },
+          nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("X_hold"),
+          nb::arg("categorical_hold"), nb::arg("y_hold"), nb::arg("weight_hold"), nb::arg("optimizer"), nb::arg("lam"),
+          nb::arg("max_iter"), nb::arg("tol"), nb::arg("use_holdout"), nb::arg("patience"), nb::arg("sigma").none(),
+          nb::arg("anchor").none())
+      .def(
+          "update",
+          [](RefinableEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, nb::handle optimizer,
+             double lam, int steps, std::optional<double> sigma) {
+            const CatSpans cat = make_cat_spans(categorical);
+            const Batch data = make_batch(x, cat, y, weight);
+            const FitResult r = with_optimizer(optimizer, [&](Optimizer& o) {
+              nb::gil_scoped_release release;
+              return self.update(data, o, lam, steps, sigma);
+            });
+            return result_dict(r);
+          },
+          nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("optimizer"), nb::arg("lam"),
+          nb::arg("steps"), nb::arg("sigma").none())
+      .def(
+          "prune",
+          [](RefinableEnsemble& self, Input x, CatColumns categorical, Vec y, Vec weight, double lam,
+             std::optional<uint64_t> split_budget, std::optional<uint64_t> max_bytes, int max_iter, double tol,
+             std::optional<double> sigma) {
+            const CatSpans cat = make_cat_spans(categorical);
+            const Batch data = make_batch(x, cat, y, weight);
+            const StopRule stop{max_iter, tol, false, 1};
+            nb::gil_scoped_release release;
+            return self.prune(data, lam, Budget{split_budget, max_bytes}, stop, sigma);
+          },
+          nb::arg("X"), nb::arg("categorical"), nb::arg("y"), nb::arg("weight"), nb::arg("lam"),
+          nb::arg("split_budget").none(), nb::arg("max_bytes").none(), nb::arg("max_iter"), nb::arg("tol"),
+          nb::arg("sigma").none());
 }

@@ -410,23 +410,14 @@ Info ObliviousTreeEnsemble::info() const {
   i.leaf_type = leaf_type_;
   i.numeric_flat_index = numeric_flat_index_;
   i.categorical_flat_index = categorical_flat_index_;
-  i.fit_lambda = fit_lambda_;
-  i.fit_sigma = fit_sigma_;
-  i.fit_optimizer =
-      std::isnan(fit_lambda_) ? std::string() : optimizer_name(static_cast<OptimizerKind>(fit_optimizer_));
   return i;
 }
 
-const char* optimizer_name(OptimizerKind kind) {
-  switch (kind) {
-    case OptimizerKind::adam:
-      return "adam";
-    case OptimizerKind::gradient_descent:
-      return "gradient_descent";
-    case OptimizerKind::tree_newton:
-      break;
-  }
-  return "tree_newton";
+uint64_t ObliviousTreeEnsemble::tree_bytes(uint32_t k) const {
+  const bool q = leaf_type_ == LeafType::int8;
+  const uint64_t split = sizeof(split_feature_[0]) + sizeof(split_kind_[0]) + sizeof(split_arg_[0]);
+  const uint64_t leaf = q ? sizeof(leaves_q_[0]) : sizeof(leaves_[0]);
+  return sizeof(depth_[0]) + k * split + (uint64_t{1} << k) * n_outputs_ * leaf + (q ? sizeof(leaf_scale_[0]) : 0);
 }
 
 std::vector<double> ObliviousTreeEnsemble::leaves(uint32_t tree) const {

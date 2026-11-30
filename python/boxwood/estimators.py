@@ -92,11 +92,11 @@ class _BoxwoodBase(BaseEstimator):
             optimizer: The leaf-refit optimizer: ``"tree_newton"``,
                 ``"adam"`` or ``"gradient_descent"``.
             split_budget: Optional cap on the split evaluations per observation
-                after pruning (see ``split_budget`` in
-                :meth:`ObliviousTreeEnsemble.fit`); ``None`` does not prune.
+                after pruning (see :meth:`ObliviousTreeEnsemble.prune`); ``None``
+                does not prune.
             max_bytes: Optional cap on the size of the fitted ensemble's
-                :meth:`ObliviousTreeEnsemble.to_bytes` (see ``max_bytes`` in
-                :meth:`ObliviousTreeEnsemble.fit`); ``None`` does not prune.
+                :meth:`ObliviousTreeEnsemble.to_bytes` (see
+                :meth:`ObliviousTreeEnsemble.prune`); ``None`` does not prune.
                 Not together with ``split_budget``.
             leaf_type: The leaf type of the fitted ensemble: ``"int8"``
                 (a quarter of the leaf memory) or ``"float32"`` (see
@@ -181,12 +181,21 @@ class _BoxwoodBase(BaseEstimator):
             eval_set=Pool(_stringified(X_hold, cat_pos), y_hold, cat_features=cat_pos, weight=w_hold),
         )
 
-        self.ensemble_ = ObliviousTreeEnsemble.from_catboost(model, self.leaf_type)
-        self.fit_report_ = self.ensemble_.fit(
-            X, target, X_hold, y_hold, strategy=self.strategy, optimizer=self.optimizer,
-            sample_weight=w, holdout_weight=w_hold,
-            split_budget=self.split_budget, max_bytes=self.max_bytes, verbose=self.verbose,
-        )
+        ens = ObliviousTreeEnsemble.from_catboost(model, self.leaf_type)
+        settings = dict(strategy=self.strategy, optimizer=self.optimizer, sample_weight=w, holdout_weight=w_hold,
+                        verbose=self.verbose)
+        if self.split_budget is None and self.max_bytes is None:
+            self.fit_report_ = ens.fit(X, target, X_hold, y_hold, **settings).fit_report_
+        else:
+            self.fit_report_ = ens.prune(X, target, X_hold, y_hold, split_budget=self.split_budget,
+                                         max_bytes=self.max_bytes, **settings).prune_report_
+        self.ensemble_ = ens
+        return self
+
+    def _update(self, X, target, steps, sample_weight):
+        """Run :meth:`ObliviousTreeEnsemble.update` on ``ensemble_``; returns ``self``."""
+        self.update_report_ = self.ensemble_.update(X, target, steps=steps,
+                                                    sample_weight=sample_weight).update_report_
         return self
 
 
@@ -200,7 +209,7 @@ class BoxwoodClassifier(ClassifierMixin, _BoxwoodBase):
     Fitted attributes:
         classes_: The class labels, sorted.
         ensemble_: The refitted :class:`ObliviousTreeEnsemble`.
-        fit_report_: The report dict of the leaf refit.
+        fit_report_: The report dict of the leaf refit (with a budget: of the prune).
         n_features_in_: The number of input columns.
         feature_names_in_: The column names (DataFrame input only).
     """
@@ -256,7 +265,7 @@ class BoxwoodClassifier(ClassifierMixin, _BoxwoodBase):
         """Adapt the leaf values to a window of new data.
 
         The labels are mapped to the class indices with :attr:`classes_`;
-        the update then runs on the ensemble (see
+        the update then runs on ``ensemble_`` (see
         :meth:`ObliviousTreeEnsemble.update`).
 
         Args:
@@ -267,15 +276,13 @@ class BoxwoodClassifier(ClassifierMixin, _BoxwoodBase):
             sample_weight: Optional per-observation weights of the window observations.
 
         Returns:
-            The report dict of the ensemble update.
+            ``self``, with ``ensemble_`` and ``update_report_`` updated.
 
         Raises:
-            ValueError: If a label is not in :attr:`classes_`, no
-                :meth:`fit` happened before, ``steps`` < 1, or a target
-                or weight has the wrong length.
+            ValueError: If a label is not in :attr:`classes_`, ``steps`` < 1,
+                or a target or weight has the wrong length.
         """
-        return self.ensemble_.update(X, self._class_index(y), steps=steps,
-                                    sample_weight=sample_weight)
+        return self._update(X, self._class_index(y), steps, sample_weight)
 
     def predict_proba(self, X) -> np.ndarray:
         """Class probabilities for every observation of ``X``.
@@ -321,7 +328,7 @@ class BoxwoodRegressor(RegressorMixin, _BoxwoodBase):
 
     Fitted attributes:
         ensemble_: The refitted :class:`ObliviousTreeEnsemble`.
-        fit_report_: The report dict of the leaf refit.
+        fit_report_: The report dict of the leaf refit (with a budget: of the prune).
         n_features_in_: The number of input columns.
         feature_names_in_: The column names (DataFrame input only).
     """
@@ -354,8 +361,8 @@ class BoxwoodRegressor(RegressorMixin, _BoxwoodBase):
     def update(self, X, y, steps=1, sample_weight=None):
         """Adapt the leaf values to a window of new data.
 
-        See :meth:`ObliviousTreeEnsemble.update` for what happens on the
-        ensemble.
+        See :meth:`ObliviousTreeEnsemble.update` for what happens on
+        ``ensemble_``.
 
         Args:
             X: The window features, with the columns of :meth:`fit`.
@@ -364,13 +371,13 @@ class BoxwoodRegressor(RegressorMixin, _BoxwoodBase):
             sample_weight: Optional per-observation weights of the window observations.
 
         Returns:
-            The report dict of the ensemble update.
+            ``self``, with ``ensemble_`` and ``update_report_`` updated.
 
         Raises:
-            ValueError: If no :meth:`fit` happened before, ``steps`` < 1,
-                or a target or weight has the wrong length.
+            ValueError: If ``steps`` < 1, or a target or weight has the
+                wrong length.
         """
-        return self.ensemble_.update(X, y, steps=steps, sample_weight=sample_weight)
+        return self._update(X, np.asarray(y, dtype=np.float64), steps, sample_weight)
 
     def predict(self, X) -> np.ndarray:
         """Predict the target value of every observation of ``X``.

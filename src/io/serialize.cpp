@@ -22,7 +22,9 @@ namespace {
 using Magic = std::array<char, 4>;
 constexpr Magic magic = {'B', 'X', 'W', 'D'};
 // Version 2: int8 steps are shared per block of trees (see quantize_leaves).
-constexpr uint32_t version = 2;
+// Version 3: the model only; version 2 also stored the state of the last fit
+// after the bias, which from_bytes skips.
+constexpr uint32_t version = 3;
 
 /// Appends a scalar raw, or an array as its length and its raw elements.
 template <class T>
@@ -115,15 +117,6 @@ void ObliviousTreeEnsemble::for_each_stored(Self& ensemble, F f) {
     f(ensemble.leaves_);
   }
   f(ensemble.bias_);
-  // Fit state: the lambda, sigma, optimizer and learning rate of the last fit
-  // and the Adam state it ended with.
-  f(ensemble.fit_lambda_);
-  f(ensemble.fit_sigma_);
-  f(ensemble.fit_optimizer_);
-  f(ensemble.fit_learning_rate_);
-  f(ensemble.adam_t_);
-  f(ensemble.adam_m_);
-  f(ensemble.adam_v_);
 }
 
 std::vector<std::byte> ObliviousTreeEnsemble::to_bytes() const {
@@ -236,8 +229,6 @@ void ObliviousTreeEnsemble::check_arrays() const {
     BW_CHECK(leaf_sum == leaves_.size(), "leaf counts do not match the leaves array");
   }
   BW_CHECK(bias_.size() == n_outputs_, "bias size does not match K");
-  BW_CHECK(fit_optimizer_ <= 2, "unknown optimizer of the last fit");
-  BW_CHECK(adam_m_.size() == adam_v_.size(), "adam moments must have equal length");
 }
 
 ObliviousTreeEnsemble ObliviousTreeEnsemble::from_bytes(std::span<const std::byte> bytes) {
@@ -245,7 +236,8 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_bytes(std::span<const std::byt
   ObliviousTreeEnsemble ensemble;
 
   BW_CHECK(r.scalar<Magic>() == magic, "bad magic: not a boxwood model");
-  BW_CHECK(r.scalar<uint32_t>() == version, "unsupported version");
+  const uint32_t file_version = r.scalar<uint32_t>();
+  BW_CHECK(file_version == 2 || file_version == version, "unsupported version");
   const uint8_t task = r.scalar<uint8_t>();
   BW_CHECK(task <= 2, "bad task value");
   const uint8_t leaf_type = r.scalar<uint8_t>();
@@ -259,6 +251,16 @@ ObliviousTreeEnsemble ObliviousTreeEnsemble::from_bytes(std::span<const std::byt
   ensemble.task_ = static_cast<Task>(task);
 
   for_each_stored(ensemble, [&](auto& member) { r.read(member); });
+  if (file_version == 2) {
+    // The fit state: lambda, sigma, optimizer, learning rate, Adam's t, m and v.
+    r.scalar<double>();
+    r.scalar<double>();
+    r.scalar<uint8_t>();
+    r.scalar<double>();
+    r.scalar<int64_t>();
+    r.array<double>();
+    r.array<double>();
+  }
   BW_CHECK(r.rem == 0, "trailing bytes after the model");
 
   ensemble.check_arrays();

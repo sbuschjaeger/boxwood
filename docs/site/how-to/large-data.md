@@ -25,7 +25,7 @@ X_hold, y_hold = X[50000:], y[50000:]
 cb = CatBoostRegressor(iterations=300, depth=6, verbose=0, random_seed=0).fit(X[:3000], y[:3000])
 
 ote = bw.ObliviousTreeEnsemble.from_catboost(cb)
-report = ote.fit(X_train, y[:50000], X_hold, y_hold, strategy="path")
+report = ote.fit(X_train, y[:50000], X_hold, y_hold, strategy="path").fit_report_
 print(report["lambda"], report["holdout_loss"])
 ```
 
@@ -34,7 +34,7 @@ DataFrame) is converted to float32 first, which is a copy in memory. The holdout
 
 Memory of a fit: `n × n_trees` bytes of leaf indices plus 8 bytes per observation for the weights and `8 × K` bytes per
 observation for the targets, for the training observations and the holdout. 10 million observations and 1,000 trees take 10 GB of leaf
-indices.
+indices. The path computes them again for every λ it runs, which reads the features once more each time.
 
 ## A stream: fit, then update
 
@@ -45,12 +45,12 @@ indices.
 stream = bw.ObliviousTreeEnsemble.from_catboost(cb)
 stream.fit(X[:10000], y[:10000], X_hold, y_hold, strategy="path")
 for start in range(10000, 50000, 10000):
-    rep = stream.update(X[start:start + 10000], y[start:start + 10000], steps=5)
+    rep = stream.update(X[start:start + 10000], y[start:start + 10000], steps=5).update_report_
     print(rep["objective_start"], rep["objective"])
 ```
 
 Each call lowers the objective of its window (here from about 0.080 to 0.072). A window sees only its own observations:
 unlike a `fit`, an update does not choose λ on a holdout and does not fall back to the start. With
-`optimizer="adam"` in the `fit`, Adam keeps its moments in the ensemble (and in its bytes) from window to window;
+`optimizer="adam"` in the `fit`, Adam keeps its moments in the ensemble (and in its pickle) from window to window;
 its fixed step size (0.01 by default) can then raise a window's objective once the leaves are close to the
 optimum. See [Update a model online](../tutorials/online-update.md).

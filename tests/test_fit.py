@@ -14,6 +14,7 @@ import pytest
 from scipy import optimize, sparse
 
 import boxwood as bw
+from conftest import refit
 from test_ensemble import assert_close, make_X, make_y
 
 
@@ -148,7 +149,7 @@ def test_matches_lbfgs_and_margins(trained, loss, task, lam):
                            options=dict(maxiter=20000, ftol=1e-15, gtol=1e-10))
     J_scipy = float(f(res.x))
 
-    rep = ote.fit(X, y, sample_weight=s, strategy="fixed", lam=lam, max_iter=3000, tol=1e-13)
+    ote, rep = refit(ote, X, y, sample_weight=s, strategy="fixed", lam=lam, max_iter=3000, tol=1e-13)
     assert abs(rep["objective_start"] - f(theta0)) <= 1e-9 * max(1.0, abs(f(theta0)))
     assert abs(rep["objective"] - J_scipy) <= 1e-6 * max(1.0, abs(J_scipy))
 
@@ -174,7 +175,7 @@ def test_objective_non_increasing(trained, loss, task):
     prev = np.inf
     for it in (1, 2, 3, 5):
         ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-        rep = ote.fit(X, y, strategy="fixed", lam=1.0, max_iter=it)
+        ote, rep = refit(ote, X, y, strategy="fixed", lam=1.0, max_iter=it)
         assert rep["objective"] <= prev + 1e-12
         prev = rep["objective"]
 
@@ -193,14 +194,14 @@ def test_holdout(trained, loss, task):
     ote, K, T, sigma, *_ = _setup(js_text, X, y, task, s)
     yh_mat = _y_mat(yh, task, K)
 
-    rep = ote.fit(X, y, Xh, yh, sample_weight=s, holdout_weight=sh, lam=1.0, max_iter=20, patience=5)
+    ote, rep = refit(ote, X, y, Xh, yh, sample_weight=s, holdout_weight=sh, lam=1.0, max_iter=20, patience=5)
     F = ote.predict_margin(Xh).reshape(-1, K) / sigma
     loss_np, _ = LOSSFN[task](F, yh_mat / sigma)
     assert_close(np.array([rep["holdout_loss"]]), np.array([np.average(loss_np, weights=sh)]), tol=1e-5)
 
     # With max_iter=1 the holdout loss is a finite number.
     ote1 = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-    rep1 = ote1.fit(X, y, Xh, yh, sample_weight=s, lam=1.0, max_iter=1)
+    ote1, rep1 = refit(ote1, X, y, Xh, yh, sample_weight=s, lam=1.0, max_iter=1)
     assert np.isfinite(rep1["holdout_loss"])
 
 
@@ -215,7 +216,7 @@ def test_cross_entropy_soft_targets(trained):
     theta0 = np.concatenate([anchor_s, bias / sigma])
     res = optimize.minimize(f, theta0, jac=grad, method="L-BFGS-B",
                            options=dict(maxiter=20000, ftol=1e-15, gtol=1e-10))
-    rep = ote.fit(X, y, sample_weight=s, strategy="fixed", lam=1.0, max_iter=3000, tol=1e-13)
+    ote, rep = refit(ote, X, y, sample_weight=s, strategy="fixed", lam=1.0, max_iter=3000, tol=1e-13)
     assert abs(rep["objective"] - float(f(res.x))) <= 1e-6 * max(1.0, abs(float(f(res.x))))
 
 
@@ -225,9 +226,9 @@ def test_errors(trained):
     js_bin = trained("err_bin", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_bin)
     with pytest.raises(ValueError):
-        ote.fit(X, y[:-1], strategy="fixed")  # wrong y length
+        ote, _ = refit(ote, X, y[:-1], strategy="fixed")  # wrong y length
     with pytest.raises(ValueError):
-        ote.fit(X, y, strategy="fixed",
+        ote, _ = refit(ote, X, y, strategy="fixed",
                 sample_weight=np.where(np.arange(len(y)) == 0, -1.0, 1.0))  # negative weight
 
     js_mc = trained("err_mc", X, make_y3(X, 31), loss_function="MultiClass",
@@ -236,7 +237,7 @@ def test_errors(trained):
     bad = make_y3(X, 31).copy()
     bad[0] = 3  # label >= K
     with pytest.raises(ValueError):
-        ote_mc.fit(X, bad, strategy="fixed")
+        ote_mc, _ = refit(ote_mc, X, bad, strategy="fixed")
 
 
 @pytest.mark.parametrize("loss", ["Logloss", "MultiClass"])
@@ -254,7 +255,7 @@ def test_backtracking_keeps_objective_non_increasing(trained, loss):
     prev = np.inf
     for it in (1, 2, 3):
         ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-        rep = ote.fit(X, flipped, strategy="fixed", lam=1e-4, max_iter=it)
+        ote, rep = refit(ote, X, flipped, strategy="fixed", lam=1e-4, max_iter=it)
         assert rep["objective"] <= min(prev, rep["objective_start"]) + 1e-12
         prev = rep["objective"]
 
@@ -282,8 +283,8 @@ def test_memmap_matches_in_memory(trained, tmp_path, optimizer):
     mm = np.memmap(tmp_path / "X.f32", dtype=np.float32, mode="r", shape=X.shape)
     ote_mem = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
     ote_mm = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-    ote_mem.fit(X.astype(np.float32), y, strategy="fixed", optimizer=optimizer, max_iter=20)
-    ote_mm.fit(mm, y, strategy="fixed", optimizer=optimizer, max_iter=20)
+    ote_mem, _ = refit(ote_mem, X.astype(np.float32), y, strategy="fixed", optimizer=optimizer, max_iter=20)
+    ote_mm, _ = refit(ote_mm, mm, y, strategy="fixed", optimizer=optimizer, max_iter=20)
     assert ote_mem.to_bytes() == ote_mm.to_bytes()
 
 
@@ -304,17 +305,17 @@ def test_optimizers_reach_lbfgs(trained, loss, task):
     scale = max(1.0, abs(J_scipy))
 
     ote_tn = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-    rep_tn = ote_tn.fit(X, y, sample_weight=s, strategy="fixed", lam=1.0, optimizer="tree_newton",
+    ote_tn, rep_tn = refit(ote_tn, X, y, sample_weight=s, strategy="fixed", lam=1.0, optimizer="tree_newton",
                         max_iter=3000, tol=1e-12)
     assert abs(rep_tn["objective"] - J_scipy) <= 1e-6 * scale, rep_tn
 
     ote_gd = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-    rep_gd = ote_gd.fit(X, y, sample_weight=s, strategy="fixed", lam=1.0,
+    ote_gd, rep_gd = refit(ote_gd, X, y, sample_weight=s, strategy="fixed", lam=1.0,
                         optimizer="gradient_descent", max_iter=3000, tol=1e-12)
     assert abs(rep_gd["objective"] - J_scipy) <= 1e-6 * scale, rep_gd
 
     ote_ad = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-    rep_ad = ote_ad.fit(X, y, sample_weight=s, strategy="fixed", lam=1.0, optimizer="adam",
+    ote_ad, rep_ad = refit(ote_ad, X, y, sample_weight=s, strategy="fixed", lam=1.0, optimizer="adam",
                         learning_rate=0.01, max_iter=3000, tol=1e-12)
     assert abs(rep_ad["objective"] - J_scipy) <= 1e-4 * scale, rep_ad
 
@@ -328,7 +329,7 @@ def test_non_increasing_gd(trained, loss, task):
     prev = np.inf
     for it in (1, 2, 3, 5):
         ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-        rep = ote.fit(X, y, strategy="fixed", lam=1.0, optimizer="gradient_descent", max_iter=it)
+        ote, rep = refit(ote, X, y, strategy="fixed", lam=1.0, optimizer="gradient_descent", max_iter=it)
         assert rep["objective"] <= prev + 1e-12, (it, rep)
         prev = rep["objective"]
 
@@ -343,7 +344,7 @@ def test_backtracking_gd_non_increasing(trained, loss):
     prev = np.inf
     for it in (1, 2, 3):
         ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-        rep = ote.fit(X, flipped, strategy="fixed", lam=1e-4, optimizer="gradient_descent",
+        ote, rep = refit(ote, X, flipped, strategy="fixed", lam=1e-4, optimizer="gradient_descent",
                       max_iter=it)
         assert rep["objective"] <= min(prev, rep["objective_start"]) + 1e-12, (it, rep)
         prev = rep["objective"]
@@ -360,7 +361,7 @@ def test_holdout_loss_reported(trained, loss, task):
     s = np.random.default_rng(4).uniform(0.5, 2.0, size=X.shape[0])
     ote, K, T, sigma, *_ = _setup(js_text, X, y, task, s)
     yh_mat = _y_mat(yh, task, K)
-    rep = ote.fit(X, y, Xh, yh, sample_weight=s, strategy="early_stop", lam=1.0,
+    ote, rep = refit(ote, X, y, Xh, yh, sample_weight=s, strategy="early_stop", lam=1.0,
                   optimizer="tree_newton", max_iter=20, patience=5)
     F = ote.predict_margin(Xh).reshape(-1, K) / sigma
     loss_np, _ = LOSSFN[task](F, yh_mat / sigma)
@@ -373,7 +374,7 @@ def test_unknown_optimizer(trained):
     y = make_y("Logloss", X, seed=31)
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(trained("err_bin", X, y, loss_function="Logloss"))
     with pytest.raises(ValueError):
-        ote.fit(X, y, strategy="fixed", optimizer="sgd")
+        ote, _ = refit(ote, X, y, strategy="fixed", optimizer="sgd")
 
 
 def test_sigma_with_a_large_target_mean(trained):
@@ -388,13 +389,13 @@ def test_sigma_with_a_large_target_mean(trained):
                           LOSSFN["regression"])
         theta0 = np.concatenate([anchor / sigma, bias / sigma])
         ote = bw.ObliviousTreeEnsemble.from_catboost_json(js_text)
-        rep = ote.fit(X, y_fit, strategy="fixed", sample_weight=s, lam=1.0, max_iter=1)
+        ote, rep = refit(ote, X, y_fit, strategy="fixed", sample_weight=s, lam=1.0, max_iter=1)
         # J is about 1e15 for y + 1e8; a wrong sigma would change it by order 1.
         assert abs(rep["objective_start"] - f(theta0)) <= 1e-6 * max(1.0, abs(f(theta0)))
 
 
 # ---------------------------------------------------------------------------
-# Strategies for the strength lambda, the "no gain" rule and fit_lambda.
+# Strategies for the strength lambda, the "no gain" rule and lambda_.
 
 
 def _path_data():
@@ -424,7 +425,7 @@ def test_path_keeps_best_and_stops(trained):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, Xh, yh, strategy="path", max_iter=50)
+    ote, rep = refit(ote, X, y, Xh, yh, strategy="path", max_iter=50)
     holds = [s["holdout_loss"] for s in rep["path"]]
     assert rep["holdout_loss"] == min([rep["holdout_loss_start"]] + holds)
     assert len(holds) == _expected_path_count(holds)
@@ -434,9 +435,9 @@ def test_verbose_prints_one_line_per_run(trained, capfd):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    ote.fit(X, y, Xh, yh, strategy="path", max_iter=50)
+    ote, _ = refit(ote, X, y, Xh, yh, strategy="path", max_iter=50)
     assert capfd.readouterr().err == ""
-    rep = ote.fit(X, y, Xh, yh, strategy="path", max_iter=50, verbose=True)
+    ote, rep = refit(ote, X, y, Xh, yh, strategy="path", max_iter=50, verbose=True)
     lines = capfd.readouterr().err.splitlines()
     assert len(lines) == len(rep["path"])
     assert all(line.startswith("boxwood fit: lambda ") for line in lines)
@@ -446,10 +447,10 @@ def test_path_warm_start_reaches_cold_optimum(trained):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, Xh, yh, strategy="path", max_iter=3000, tol=1e-12)
+    ote, rep = refit(ote, X, y, Xh, yh, strategy="path", max_iter=3000, tol=1e-12)
     step = next(s for s in rep["path"] if s["lambda"] == 1.0)
     ref = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    ref_rep = ref.fit(X, y, strategy="fixed", lam=1.0, max_iter=3000, tol=1e-12)
+    ref, ref_rep = refit(ref, X, y, strategy="fixed", lam=1.0, max_iter=3000, tol=1e-12)
     assert abs(step["objective"] - ref_rep["objective"]) <= 1e-6 * max(
         1.0, abs(ref_rep["objective"]))
 
@@ -463,7 +464,7 @@ def test_no_gain_keeps_start(trained, strategy):
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
     before = ote.predict_margin(X)
     rnd = np.random.default_rng(0).integers(0, 2, size=X.shape[0]).astype(np.float64)
-    rep = ote.fit(X, rnd, X, y, strategy=strategy, max_iter=20)
+    ote, rep = refit(ote, X, rnd, X, y, strategy=strategy, max_iter=20)
     assert rep["no_gain"]
     assert np.array_equal(ote.predict_margin(X), before)
 
@@ -472,26 +473,34 @@ def test_early_stop(trained):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, Xh, yh, strategy="early_stop", lam=1e-4, max_iter=50)
+    ote, rep = refit(ote, X, y, Xh, yh, strategy="early_stop", lam=1e-4, max_iter=50)
     assert rep["holdout_loss"] <= rep["holdout_loss_start"]
     assert rep["lambda"] == 1e-4
 
 
-def test_fit_lambda_info_and_pickle(trained):
+def test_lambda_and_pickle(trained):
+    """The ensemble keeps the lambda of the fit; a pickled one predicts and continues identically."""
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    assert np.isnan(ote.info()["fit_lambda"])
     ote.fit(X, y, Xh, yh, strategy="early_stop", lam=1e-4, max_iter=50)
-    lam = ote.info()["fit_lambda"]
-    assert lam == 1e-4
+    assert ote.lambda_ == 1e-4 and ote.sigma_ == 1.0
     data = ote.to_bytes()
-    back = bw.ObliviousTreeEnsemble.from_bytes(data)
-    assert back.info()["fit_lambda"] == lam
-    assert back.to_bytes() == data
+    assert bw.ObliviousTreeEnsemble.from_bytes(data).to_bytes() == data
     again = pickle.loads(pickle.dumps(ote))
-    assert again.info()["fit_lambda"] == lam
-    assert again.to_bytes() == data
+    assert again.lambda_ == ote.lambda_ and again.to_bytes() == data
+    ote.update(Xh, yh, steps=2)
+    again.update(Xh, yh, steps=2)
+    assert again.to_bytes() == ote.to_bytes()
+
+
+def test_old_pickles_load(trained):
+    """A pickle of an earlier version (the model bytes, format version 2) still loads."""
+    X, y, _, _ = _path_data()
+    ote = bw.ObliviousTreeEnsemble.from_catboost_json(trained("m3c_path", X, y, loss_function="Logloss"))
+    old = bw.ObliviousTreeEnsemble.__new__(bw.ObliviousTreeEnsemble)
+    old.__setstate__(ote.to_bytes())
+    assert old.to_bytes() == ote.to_bytes()
 
 
 @pytest.mark.parametrize("optimizer", ["tree_newton", "adam", "gradient_descent"])
@@ -499,7 +508,7 @@ def test_path_every_optimizer(trained, optimizer):
     X, y, Xh, yh = _path_data()
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
-    rep = ote.fit(X, y, Xh, yh, strategy="path", optimizer=optimizer, max_iter=20)
+    ote, rep = refit(ote, X, y, Xh, yh, strategy="path", optimizer=optimizer, max_iter=20)
     holds = [s["holdout_loss"] for s in rep["path"]]
     assert len(holds) >= 1
     assert rep["holdout_loss"] == min([rep["holdout_loss_start"]] + holds)
@@ -510,8 +519,8 @@ def test_strategy_errors(trained):
     js = trained("m3c_path", X, y, loss_function="Logloss")
     ote = bw.ObliviousTreeEnsemble.from_catboost_json(js)
     with pytest.raises(ValueError):
-        ote.fit(X, y, strategy="path")  # no holdout
+        ote, _ = refit(ote, X, y, strategy="path")  # no holdout
     with pytest.raises(ValueError):
-        ote.fit(X, y, strategy="early_stop")  # no holdout
+        ote, _ = refit(ote, X, y, strategy="early_stop")  # no holdout
     with pytest.raises(ValueError):
-        ote.fit(X, y, strategy="bogus")
+        ote, _ = refit(ote, X, y, strategy="bogus")

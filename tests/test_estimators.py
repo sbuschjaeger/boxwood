@@ -50,12 +50,12 @@ def test_holdout_given_vs_split():
     X, y = make_data(n=1000, seed=4)
     split = bw.BoxwoodClassifier(catboost_params=CB).fit(X, y)
     assert split.fit_report_ is not None
-    assert np.isfinite(split.ensemble_.info()["fit_lambda"])
+    assert np.isfinite(split.ensemble_.lambda_)
 
     given = bw.BoxwoodClassifier(catboost_params=CB).fit(
         X, y, X_holdout=X.iloc[:200], y_holdout=y.iloc[:200])
     assert given.fit_report_ is not None
-    assert np.isfinite(given.ensemble_.info()["fit_lambda"])
+    assert np.isfinite(given.ensemble_.lambda_)
 
 
 def test_clone_get_params_pickle():

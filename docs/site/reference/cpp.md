@@ -63,19 +63,38 @@ the first.
 :   Store the leaves as `LeafType::float32` or `LeafType::int8` ([int8 rule](../explanations/numerics.md)). Part of the serialized
     model.
 
-### Fitting
+### Refinement: `RefinableEnsemble`
 
-`FitReport fit(const Batch& train, const Batch& holdout, const FitOptions& options)`
-:   Refit the leaf values and the bias, keeping the splits (see [Refitting the leaves](../explanations/leaf-fit.md)).
-    An empty `holdout` (`n = 0`) means none. The features are read once, to compute the leaf indices
-    (n × n_trees bytes, kept during the fit), so the spans can point into memory-mapped files. Throws `Error` if
-    `y` or `weight` have the wrong size, a weight is negative or all are 0, `lambda < 0`, `learning_rate < 0`,
-    `path` / `early_stop` get no holdout observations, or the features have the wrong shape (as in `predict_margin`).
+`#include "boxwood/refinable.hpp"`. `class RefinableEnsemble : public ObliviousTreeEnsemble` adds refinement to the
+prediction class; `RefinableEnsemble(ObliviousTreeEnsemble model)` wraps a model. Each call works for one λ and one
+σ on one batch: all of the data, a mini-batch or a window of a stream. Choosing λ (the strategies `fixed`, `path`,
+`early_stop`) is the caller's part; the Python package does it in `boxwood/strategies.py`. See
+[Refitting the leaves](../explanations/leaf-fit.md).
 
-`UpdateReport update(const Batch& window, int steps)`
-:   Run `steps` iterations of the last fit's optimizer on `window`, anchored at the current leaves, with the
-    last fit's λ: one call per window of a stream. Throws `Error` if there was no fit before, `steps < 1`, or the window's `y` / `weight` are
-    wrong.
+`FitResult fit(const Batch& data, const Batch& holdout, Optimizer& optimizer, double lambda, const StopRule& stop = {}, std::optional<double> sigma = std::nullopt, const ObliviousTreeEnsemble* anchor = nullptr)`
+:   Minimize J on `data` from the current leaves until `stop` ends it, and store the result. An empty `holdout`
+    (`n = 0`) means none; with one, the result reports the holdout loss before and after, and `stop.use_holdout`
+    keeps the step with the lowest. `sigma` (regression): the scale of the targets, by default the weighted standard
+    deviation of y (1 for classification); kept for `update`. `anchor`: an ensemble with the same trees whose leaves
+    are the anchor (default: these leaves). The features are read once, to compute the leaf indices
+    (n × n_trees bytes, kept during the call), so the spans can point into memory-mapped files. Throws `Error` if
+    `y` or `weight` have the wrong size, a weight is negative or all are 0, `lambda < 0`, a learning rate is not
+    positive, `use_holdout` has no holdout observations, `sigma` is not positive or given for classification, the
+    anchor's trees differ, or the features have the wrong shape (as in `predict_margin`).
+
+`FitResult update(const Batch& data, Optimizer& optimizer, double lambda, int steps, std::optional<double> sigma = std::nullopt)`
+:   Exactly `steps` steps on `data`, anchored at the current leaves: one call per batch of a stream. Adam continues
+    from the state in its struct. Without `sigma`: the one of the last fit, prune or update, else 1 (never computed
+    from the batch). Throws as `fit`, and if `steps < 1`.
+
+`uint32_t prune(const Batch& data, double lambda, const Budget& budget, const StopRule& stop = {}, std::optional<double> sigma = std::nullopt)`
+:   Cut every tree to its first levels so the ensemble fits `budget` (iterative hard thresholding of J in the level
+    basis, see [Pruning](../explanations/pruning.md)); returns the number of trees removed. Refit the cut ensemble
+    with `fit`. Throws as `fit`, and if not exactly one budget is given or `bytes` is smaller than the model without
+    trees.
+
+`std::optional<double> sigma() const`
+:   The σ of the last fit, prune or update.
 
 ### Inspection
 
@@ -99,52 +118,40 @@ struct Batch {
 };
 ```
 
-## Options and reports
+## Options and results
 
 ```cpp
 enum class Task : uint8_t { regression, binary, multiclass };
 enum class LeafType : uint8_t { float32, int8 };
-enum class OptimizerKind : uint8_t { tree_newton, adam, gradient_descent };
-enum class Strategy : uint8_t { fixed, path, early_stop };
+
+struct TreeNewton {};                                   // one Newton sweep over the trees and the bias per step
+struct GradientDescent { double learning_rate = 1.0; }; // with backtracking
+struct Adam { double learning_rate = 0.01; int64_t t = 0; std::vector<double> m, v; };  // state continues
+using Optimizer = std::variant<TreeNewton, GradientDescent, Adam>;
 
 struct StopRule {
-  int max_iter = 200;         // iterations per optimizer run
-  double tol = 1e-7;          // relative drop of J that counts as converged
-  bool use_holdout = false;   // keep the best iterate by holdout loss
-  int patience = 10;          // iterations without improvement before stopping
+  int max_iter = 200;         // steps per call
+  double tol = 1e-3;          // relative drop of J that counts as converged
+  bool use_holdout = false;   // keep the best step by holdout loss
+  int patience = 10;          // steps without improvement before stopping
 };
 
-struct FitOptions {
-  double lambda = 1.0;
-  OptimizerKind optimizer = OptimizerKind::tree_newton;
-  double learning_rate = 0.0;                // 0 = the optimizer's default
-  StopRule stop;
-  Strategy strategy = Strategy::fixed;
-  std::optional<uint32_t> split_budget;      // prune to at most this many split evaluations per observation
-};
-
-struct FitReport {
-  double objective_start, objective;         // J at the start and at the result (fit units)
-  double holdout_loss;                       // mean holdout loss at the result; NaN without holdout
+struct FitResult {
+  double objective_start, objective;          // J at the start and at the result (fit units)
+  double holdout_loss_start, holdout_loss;    // mean holdout loss; NaN without holdout
+  double sigma;                               // the scale used
   int iterations;
   bool converged;
-  double lambda;                             // of the result; NaN with no gain
-  bool no_gain;                              // no run beat the start on the holdout
-  double holdout_loss_start;
-  std::vector<PathStep> path;                // one entry per optimizer run: lambda, objective, holdout_loss, iterations
-  uint32_t splits_used = 0;                  // sum of the tree depths after the fit
-  uint32_t trees_removed = 0;                // by a split budget
 };
 
-struct UpdateReport { double objective_start, objective; int steps; };
+struct Budget { std::optional<uint64_t> splits, bytes; };  // exactly one
 
 struct Info {
   Task task;
   uint32_t n_outputs, n_numeric, n_categorical, n_trees, n_splits;
+  uint64_t tree_bytes;                        // the part of to_bytes() the trees take
   LeafType leaf_type;
   std::vector<uint32_t> numeric_flat_index, categorical_flat_index;  // CatBoost columns
-  double fit_lambda, fit_sigma;              // of the last fit; NaN before the first
-  std::string fit_optimizer;                 // "" before the first fit
 };
 
 struct ObliviousTreeEnsemble::Split {
@@ -159,9 +166,6 @@ struct ObliviousTreeEnsemble::Split {
 
 `std::vector<std::string> available_backends()`
 :   The backends available on this CPU, fastest first; the first is what `set_backend("")` picks.
-
-`const char* optimizer_name(OptimizerKind kind)`
-:   `"tree_newton"`, `"adam"` or `"gradient_descent"`.
 
 ## Errors
 

@@ -39,7 +39,7 @@ Import and refit with the `path` strategy:
 
 ```python
 ote = bw.ObliviousTreeEnsemble.from_catboost(cb)
-report = ote.fit(X_big, y_big, X_hold, y_hold, strategy="path")
+report = ote.fit(X_big, y_big, X_hold, y_hold, strategy="path").fit_report_
 print("refit   ", rmse(ote.predict(X_test)[:, 0]))   # about 0.54
 print(report["lambda"], report["no_gain"])            # 0.01 False
 ```
@@ -115,7 +115,8 @@ Classification works the same way; the loss is the logistic loss (binary) or the
 (multiclass), and the margins are fit directly. Binary `y` holds 0/1 labels (or probabilities); multiclass `y`
 holds the labels `0 .. K-1` or an `(n, K)` array of probabilities.
 
-The lambda of the chosen run is stored in the model (`info()["fit_lambda"]`) and used by `update`; with
-`no_gain`, it is the lambda of the best run.
+`fit` changes the ensemble and returns it; the report is `fit_report_`. The lambda of the chosen run is kept in
+`lambda_` and used by `update`; with `no_gain`, it is the lambda of the best run. The strategies are plain Python in
+`boxwood/strategies.py`: each run of the C++ core fits one λ, the strategy compares the runs.
 
 Next: [Prune to a split budget](prune.md).

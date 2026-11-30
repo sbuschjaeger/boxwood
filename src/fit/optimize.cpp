@@ -1,13 +1,13 @@
 // The losses, the optimizers (tree Newton, Adam, gradient descent) and the
 // strategies for lambda of the leaf refit. They work on a FitData and know
-// nothing about the ensemble (see ensemble_fit.cpp).
+// nothing about the ensemble (see refinable.cpp).
 
 #include "fit/optimize.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <limits>
+#include <variant>
 
 namespace boxwood {
 
@@ -93,14 +93,8 @@ class FitLoop {
   /// one so `max_iter = 0` runs none.
   bool running() const { return iters_ < stop_.max_iter; }
 
-  FitReport report(double objective_start) const {
-    FitReport r;
-    r.objective_start = objective_start;
-    r.objective = stop_.use_holdout ? best_objective_ : last_objective_;
-    r.holdout_loss = stop_.use_holdout ? best_hold_ : std::numeric_limits<double>::quiet_NaN();
-    r.iterations = iters_;
-    r.converged = converged_;
-    return r;
+  RunResult result(double objective_start) const {
+    return RunResult{objective_start, stop_.use_holdout ? best_objective_ : last_objective_, iters_, converged_};
   }
 
  private:
@@ -144,7 +138,7 @@ double hold_for_stop(const FitData& f, std::span<const double> theta) {
 /// an accepted step is evaluated with its derivatives, which the next block
 /// sums. So a block step evaluates the loss once per observation (plus once per halving).
 template <class Loss>
-FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
+RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
   const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
   const FitObservations& r = f.train;
   const size_t n = r.n;
@@ -227,7 +221,7 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
     if (!loop.step(theta, objective_before, objective, hold_for_stop<Loss>(f, theta))) break;
   }
   loop.restore_best(theta);
-  return loop.report(objective_start);
+  return loop.result(objective_start);
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +233,7 @@ FitReport tree_newton(const FitData& f, std::vector<double>& theta) {
 /// moves theta, leaves the pass sums at the new theta in `sums` and returns
 /// the new J. With a holdout the best iterate is put back into theta.
 template <class Loss, class Iteration>
-FitReport pass_loop(const FitData& f, std::vector<double>& theta, Iteration iteration) {
+RunResult pass_loop(const FitData& f, std::vector<double>& theta, Iteration iteration) {
   PassSums sums = pass<Loss>(f, theta);
   const double objective_start = objective_at(f, sums, theta);
   double objective = objective_start;
@@ -250,7 +244,7 @@ FitReport pass_loop(const FitData& f, std::vector<double>& theta, Iteration iter
     if (!loop.step(theta, objective_before, objective, hold_for_stop<Loss>(f, theta))) break;
   }
   loop.restore_best(theta);
-  return loop.report(objective_start);
+  return loop.result(objective_start);
 }
 
 /// The gradient of J from the pass sums `s` (leaf values and bias).
@@ -267,8 +261,8 @@ std::vector<double> gradient(const FitData& f, const PassSums& s, std::span<cons
 /// halve until J does not increase, up to 30 times; after an accepted step
 /// try 2*eta next time). No step that keeps J from increasing ends the fit.
 template <class Loss>
-FitReport gradient_descent(const FitData& f, std::vector<double>& theta, double lr) {
-  double eta = lr > 0.0 ? lr : 1.0;
+RunResult gradient_descent(const FitData& f, std::vector<double>& theta, double lr) {
+  double eta = lr;
   return pass_loop<Loss>(f, theta, [&](PassSums& sums, double objective) {
     const std::vector<double> grad = gradient(f, sums, theta);
     for (int bt = 0; bt <= 30; ++bt, eta *= 0.5) {
@@ -288,17 +282,17 @@ FitReport gradient_descent(const FitData& f, std::vector<double>& theta, double 
 }
 
 /// Adam (beta1 = 0.9, beta2 = 0.999, eps = 1e-8) with bias correction, one
-/// step per pass. The state `st` goes in and comes out, so a later run (the
+/// step per pass. The state in `st` goes in and comes out, so a later run (the
 /// next lambda of a path, or `update`) continues where this one ended.
 template <class Loss>
-FitReport adam(const FitData& f, std::vector<double>& theta, double lr, AdamState& st) {
+RunResult adam(const FitData& f, std::vector<double>& theta, Adam& st) {
   const size_t P = f.total + f.n_outputs;
   if (st.m.size() != P || st.v.size() != P) {  // no usable state: start fresh
     st.m.assign(P, 0.0);
     st.v.assign(P, 0.0);
     st.t = 0;
   }
-  const double eta = lr > 0.0 ? lr : 0.01;
+  const double eta = st.learning_rate;
   const double b1 = 0.9, b2 = 0.999, eps = 1e-8;
   return pass_loop<Loss>(f, theta, [&](PassSums& sums, double) {
     const std::vector<double> grad = gradient(f, sums, theta);
@@ -315,110 +309,21 @@ FitReport adam(const FitData& f, std::vector<double>& theta, double lr, AdamStat
   });
 }
 
-/// The holdout's mean weighted loss (no penalty) at `theta`. Needs a holdout
-/// (d.hold.n > 0); the caller checks.
+}  // namespace
+
 double holdout_loss_at(Task task, const FitData& d, std::span<const double> theta) {
   return with_loss(task, [&](auto loss) { return holdout_loss<decltype(loss)>(d, theta); });
 }
 
-/// Runs `optimizer` (with `learning_rate`, 0 = its default) on the fit `d`
-/// until its stop rule ends it; theta starts at the start parameters and holds
-/// the result. Adam starts from `adam_state` (fresh when its moments are empty)
-/// and leaves its new state there; the other optimizers do not touch it.
-FitReport run_optimizer(Task task, OptimizerKind optimizer, double learning_rate, const FitData& d,
-                        std::vector<double>& theta, AdamState& adam_state) {
+RunResult minimize(Task task, const FitData& d, Optimizer& optimizer, std::vector<double>& theta) {
   return with_loss(task, [&](auto loss) {
     using Loss = decltype(loss);
-    switch (optimizer) {
-      case OptimizerKind::adam:
-        return adam<Loss>(d, theta, learning_rate, adam_state);
-      case OptimizerKind::gradient_descent:
-        return gradient_descent<Loss>(d, theta, learning_rate);
-      case OptimizerKind::tree_newton:
-        break;
+    if (Adam* a = std::get_if<Adam>(&optimizer)) return adam<Loss>(d, theta, *a);
+    if (const GradientDescent* g = std::get_if<GradientDescent>(&optimizer)) {
+      return gradient_descent<Loss>(d, theta, g->learning_rate);
     }
     return tree_newton<Loss>(d, theta);
   });
-}
-
-/// The path stops after this many lambdas in a row without a better holdout loss.
-constexpr int path_patience = 2;
-
-}  // namespace
-
-FitReport run_strategy(Task task, FitData& d, const FitOptions& options, std::vector<double>& theta, double& fit_lambda,
-                       AdamState& st) {
-  const bool has_hold = d.hold.n > 0;
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  const double hold_start = has_hold ? holdout_loss_at(task, d, theta) : nan;
-  const std::vector<double> theta_start(theta);
-
-  StopRule stop = options.stop;
-  std::vector<double> lambdas;
-  switch (options.strategy) {
-    case Strategy::fixed:
-      lambdas = {options.lambda};
-      break;
-    case Strategy::path:
-      BW_CHECK(has_hold, "the path strategy needs a holdout");
-      stop.use_holdout = false;  // the path compares the runs itself, on the holdout
-      lambdas = {1e2, 1e1, 1.0, 1e-1, 1e-2, 1e-3, 1e-4};
-      break;
-    case Strategy::early_stop:
-      BW_CHECK(has_hold, "the early_stop strategy needs a holdout");
-      stop.use_holdout = true;
-      lambdas = {options.lambda};
-      break;
-  }
-
-  FitReport rep{};
-  rep.holdout_loss_start = hold_start;
-  std::vector<double> best_theta;
-  FitReport best{};
-  double best_hold = std::numeric_limits<double>::infinity();
-  int no_improve = 0;
-  for (size_t i = 0; i < lambdas.size(); ++i) {
-    const double lam = lambdas[i];
-    d.lambda = lam;
-    d.stop = stop;
-    const FitReport r = run_optimizer(task, options.optimizer, options.learning_rate, d, theta, st);
-    const double hold = has_hold ? holdout_loss_at(task, d, theta) : nan;
-    if (i == 0) rep.objective_start = r.objective_start;  // the first run starts at the anchor
-    rep.path.push_back(PathStep{lam, r.objective, hold, r.iterations});
-    if (options.verbose) {
-      std::fprintf(stderr, "boxwood fit: lambda %.0e, objective %.6g, holdout loss %.6g, %d iterations\n", lam,
-                   r.objective, hold, r.iterations);
-    }
-    if (!has_hold || hold < best_hold) {
-      best_hold = hold;
-      best_theta = theta;
-      best = r;
-      best.holdout_loss = hold;
-      fit_lambda = lam;
-      no_improve = 0;
-    } else {
-      ++no_improve;
-      if (options.strategy == Strategy::path && no_improve >= path_patience) break;
-    }
-  }
-
-  if (has_hold && !(best_hold < hold_start)) {
-    rep.no_gain = true;
-    theta = theta_start;
-    rep.objective = rep.objective_start;  // J at the start theta: the penalty is 0 there
-    rep.holdout_loss = hold_start;
-    rep.iterations = 0;
-    rep.converged = true;
-    rep.lambda = nan;
-  } else {
-    theta = best_theta;
-    rep.objective = best.objective;
-    rep.holdout_loss = best_hold;
-    rep.iterations = best.iterations;
-    rep.converged = best.converged;
-    rep.lambda = fit_lambda;
-  }
-  return rep;
 }
 
 }  // namespace boxwood
