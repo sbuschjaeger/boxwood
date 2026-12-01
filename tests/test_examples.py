@@ -81,14 +81,17 @@ def test_python_speed():
 
 @pytest.mark.skipif(shutil.which("cmake") is None, reason="needs CMake")
 def test_cpp_serving(tmp_path):
-    """Install boxwood from build/release, build the example against it with find_package, run it."""
+    """Install boxwood from build/release, build the example against it with find_package (with the generator and
+    the compiler of build/release), run it."""
     prefix, build = tmp_path / "prefix", tmp_path / "build"
     run("cmake", "--install", BUILD, "--prefix", prefix)
-    cache = (BUILD / "CMakeCache.txt").read_text(encoding="utf-8")
-    generator = next(line.split("=", 1)[1] for line in cache.splitlines() if line.startswith("CMAKE_GENERATOR:"))
-    make = [line.split("=", 1)[1] for line in cache.splitlines() if line.startswith("CMAKE_MAKE_PROGRAM:")]
-    run("cmake", "-S", EXAMPLES / "02-cpp-serving", "-B", build, "-G", generator, "-DCMAKE_BUILD_TYPE=Release",
-        f"-DCMAKE_PREFIX_PATH={prefix}", *(f"-DCMAKE_MAKE_PROGRAM={m}" for m in make))
+    cache = dict(line.split("=", 1) for line in (BUILD / "CMakeCache.txt").read_text(encoding="utf-8").splitlines()
+                 if "=" in line and not line.startswith(("//", "#")))
+    settings = {key.split(":")[0]: value for key, value in cache.items()}
+    run("cmake", "-S", EXAMPLES / "02-cpp-serving", "-B", build, "-G", settings["CMAKE_GENERATOR"],
+        "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix}",
+        f"-DCMAKE_CXX_COMPILER={settings['CMAKE_CXX_COMPILER']}",
+        *([f"-DCMAKE_MAKE_PROGRAM={settings['CMAKE_MAKE_PROGRAM']}"] if "CMAKE_MAKE_PROGRAM" in settings else []))
     run("cmake", "--build", build)
     assert "all checks passed" in run(build / "serve", MODELS)
 

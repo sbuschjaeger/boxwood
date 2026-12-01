@@ -1,8 +1,9 @@
 name: Test
 
-# The C++ and Python tests, and the examples as end-to-end tests (tests/test_examples.py): on every
-# pull request and every push to main. The ESP32 example is built and run in Espressif's QEMU in a
-# job of its own.
+# The C++ and Python tests, and the examples as end-to-end tests (tests/test_examples.py), on Linux
+# (x86-64 and ARM64, GCC and Clang), macOS and Windows (MSVC): on every pull request and every push to
+# main. The sanitizer build and the ESP32 example (built and run in Espressif's QEMU) are jobs of
+# their own.
 on:
   pull_request:
   push:
@@ -20,37 +21,63 @@ env:
   OPENBLAS_NUM_THREADS: "1"
   # The CatBoost version that trained examples/models: with it, the test of
   # examples/00-prerequisites also checks that retraining gives the committed models.
-  PYTHON_PACKAGES: nanobind ninja numpy pandas scipy pytest catboost==1.2.10
+  PYTHON_PACKAGES: cmake nanobind ninja numpy pandas scipy pytest catboost==1.2.10
 
 jobs:
+  # Every system and compiler builds the library and the Python module and runs all tests. The examples compare
+  # every margin bit for bit with examples/models/*/expected.csv (written on x86-64 by the scalar backend), so this
+  # also checks that every platform, compiler and SIMD backend predicts the same bits. Speed is not measured.
   test:
-    name: Tests and examples (release)
-    runs-on: ubuntu-24.04
+    name: Tests and examples (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "Linux x86-64, GCC", os: ubuntu-24.04, cxx: g++}
+          - {name: "Linux x86-64, Clang", os: ubuntu-24.04, cxx: clang++}
+          - {name: "Linux ARM64, GCC", os: ubuntu-24.04-arm, cxx: g++}
+          - {name: "macOS ARM64, Apple Clang", os: macos-latest, cxx: clang++}
+          - {name: "Windows x86-64, MSVC", os: windows-latest, cxx: cl}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      # The CMake presets take Python from .venv, as in a local checkout.
+      # The venv's python, cmake and ninja come first on PATH (on Windows in .venv/Scripts, as a Windows path).
       - name: Python environment
         run: |
           python -m venv .venv
-          .venv/bin/pip install --quiet $PYTHON_PACKAGES
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          if [ "$RUNNER_OS" = Windows ]; then bin=.venv/Scripts; else bin=.venv/bin; fi
+          "$bin/python" -m pip install --quiet $PYTHON_PACKAGES
+          (cd "$bin" && { pwd -W 2>/dev/null || pwd; }) >> "$GITHUB_PATH"
+      - name: Install Clang
+        if: runner.os == 'Linux' && matrix.cxx == 'clang++'
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      # Configured like the release preset, which takes Python from .venv/bin (not .venv/Scripts on Windows).
       - name: Build
-        run: cmake --preset release && cmake --build build/release -j 4
+        run: |
+          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+                -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+          cmake --build build/release -j 4
       - name: C++ tests
         run: cd build/release && ctest --output-on-failure
       - name: Python tests and examples
-        run: .venv/bin/python -m pytest tests -rs
+        run: python -m pytest tests -rs
 
   sanitizers:
     name: C++ tests (debug, address and undefined-behavior sanitizers)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install CMake and Ninja
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
       - name: Build
         run: cmake --preset debug && cmake --build build/debug -j 4
       - name: C++ tests

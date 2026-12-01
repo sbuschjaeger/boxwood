@@ -1,0 +1,3 @@
+# The example data is compared byte for byte and read by C++ line by line: keep it as committed
+# (no CRLF on a Windows checkout).
+examples/models/** -text

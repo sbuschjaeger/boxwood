@@ -11,11 +11,13 @@ pio run -d examples/04-esp32             # cross-build
 python examples/04-esp32/run_qemu.py     # run in Espressif's QEMU
 ```
 
+In QEMU (the times are the emulator's, not the chip's):
+
 ```text
 boxwood on ESP32: the example models with the scalar backend
-regression 100 trees: 206 of 206 rows bit-exact, 17366 bytes, one row ... us
-binary     100 trees: 206 of 206 rows bit-exact, 17279 bytes, one row ... us
-multiclass 100 trees: 206 of 206 rows bit-exact, 43522 bytes, one row ... us
+regression 100 trees: 206 of 206 rows bit-exact, 17366 bytes, one row 24 us
+binary     100 trees: 206 of 206 rows bit-exact, 17279 bytes, one row 28 us
+multiclass 100 trees: 206 of 206 rows bit-exact, 43522 bytes, one row 53 us
 PASS
 ```
 
