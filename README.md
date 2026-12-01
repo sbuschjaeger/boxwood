@@ -3,12 +3,12 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**[Documentation](docs/site/index.md)** |
-**[Getting started](docs/site/getting-started.md)** |
-**[Tutorials](docs/site/tutorials/index.md)** |
-**[How-to guides](docs/site/how-to/index.md)** |
-**[Explanations](docs/site/explanations/index.md)** |
-**[Python API](docs/site/reference/python.md)**
+**[Documentation](https://sbuschjaeger.github.io/boxwood/)** |
+**[Getting started](https://sbuschjaeger.github.io/boxwood/getting-started/)** |
+**[Tutorials](https://sbuschjaeger.github.io/boxwood/tutorials/)** |
+**[How-to guides](https://sbuschjaeger.github.io/boxwood/how-to/)** |
+**[Explanations](https://sbuschjaeger.github.io/boxwood/explanations/)** |
+**[Python API](https://sbuschjaeger.github.io/boxwood/reference/python/)**
 
 boxwood runs inference for oblivious tree ensembles imported from CatBoost. It supports numeric
 features, one-hot categorical features, and CatBoost's CTR tables. You can refit the leaf values
@@ -19,7 +19,7 @@ a portable scalar backend. The Python package wraps the library with nanobind.
 
 In a single-threaded regression benchmark on an AMD Ryzen AI Max+ 395, the AVX-512 float32
 backend took 20 µs for one observation and 8.3 ms for 50,000 observations. CatBoost took
-102 µs and 26.1 ms respectively on the same model. [Benchmark details](docs/site/reference/performance.md)
+102 µs and 26.1 ms respectively on the same model. [Benchmark details](https://sbuschjaeger.github.io/boxwood/reference/performance/)
 
 ## Install
 
@@ -72,6 +72,9 @@ refining a model to new data, and predicting on an ESP32 microcontroller, bit-ex
 They check their own results and run in CI as end-to-end tests.
 
 ## Documentation
+
+The documentation is at https://sbuschjaeger.github.io/boxwood/, built from `docs/site` on every push to `main`.
+To build it locally:
 
 On Python 3.11 and newer, the standard installation also installs Zensical and the API
 documentation dependencies. Run either command from the repository root.
