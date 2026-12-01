@@ -56,6 +56,11 @@ struct Batch {
 /// ObliviousTreeEnsemble::set_backend).
 std::vector<std::string> available_backends();
 
+/// Whether this build gives the same bits on every platform, compiler and backend.
+/// True unless boxwood was built with -DBOXWOOD_FMA=ON, which lets the compiler
+/// fuse multiply-adds; the results then differ in the last bits.
+bool bit_exact();
+
 /// Summary of the ensemble shape. The flat-index lists give the CatBoost column
 /// (flat_feature_index) of every numeric and every categorical feature, so the
 /// Python layer can pick the model's columns out of a frame. `leaf_type` is how

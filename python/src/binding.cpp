@@ -160,6 +160,9 @@ NB_MODULE(_boxwood, m) {
 
   m.def("backends", &boxwood::available_backends,
         "Names of the prediction backends available on this CPU, fastest first.");
+  m.def("bit_exact", &boxwood::bit_exact,
+        "False if boxwood was built with BOXWOOD_FMA=ON: results then differ by rounding between "
+        "platforms and backends.");
 
   nb::class_<ObliviousTreeEnsemble>(m, "Ensemble")
       .def_static("from_catboost_json", &ObliviousTreeEnsemble::from_catboost_json, nb::arg("json"))

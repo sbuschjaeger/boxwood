@@ -26,6 +26,11 @@ directly (`import boxwood as bw; bw.ObliviousTreeEnsemble`).
 :   The names of the prediction backends this CPU can run, fastest first: some of `"avx512_vbmi"`, `"avx512"`,
     `"avx2"` (x86-64) or `"neon"` (64-bit ARM), and always `"scalar"`.
 
+`boxwood.bit_exact() -> bool`
+:   `True` unless boxwood was built with `BOXWOOD_FMA=ON`. Then the compiler may fuse multiply-adds, and results
+    can differ in the last bits between platforms. See
+    [Fused multiply-add](../explanations/numerics.md#fused-multiply-add).
+
 `boxwood.Error`
 :   The exception type of the C++ core; it is raised as a `ValueError` subclass for invalid input, models and
     bytes.

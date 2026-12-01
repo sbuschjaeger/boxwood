@@ -4,10 +4,12 @@ make_refit_reference.py in tests/reference/refit_v2.npz.
 Every single fit (fixed, early_stop, update, and the cut of prune) gives the same bits. The path is different by
 design: it used to warm-start each lambda from the previous solution; now every lambda is an independent fit from
 the start. So for the path the test checks that its result is, bit for bit, the fixed fit with the chosen lambda.
+
+A build with BOXWOOD_FMA=ON (bw.bit_exact() is false) rounds differently, so there the leaves, the bias and the
+losses only have to be within 1e-6 of the reference.
 """
 
 import json
-import math
 import pathlib
 
 import numpy as np
@@ -19,6 +21,14 @@ REF = np.load(pathlib.Path(__file__).resolve().parent / "reference" / "refit_v2.
 CASES = json.loads(str(REF["cases"]))
 SCALARS = ["objective_start", "objective", "holdout_loss", "holdout_loss_start", "lambda"]
 EXACT = ["iterations", "converged", "no_gain", "splits_used", "trees_removed"]
+
+
+def assert_same(got, want, err_msg=""):
+    """Bit for bit, or within 1e-6 in a build that fuses multiply-adds."""
+    if bw.bit_exact():
+        np.testing.assert_array_equal(got, want, err_msg=err_msg)
+    else:
+        np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6, err_msg=err_msg)
 
 
 def data(task):
@@ -40,8 +50,8 @@ def leaves(ens):
 def check_model(case, ens, prefix=None):
     prefix = prefix or case
     np.testing.assert_array_equal([len(s) for s in ens.splits()], REF[f"{case}/depth"], err_msg=case)
-    np.testing.assert_array_equal(leaves(ens), REF[f"{prefix}/leaves"], err_msg=f"{prefix} leaves")
-    np.testing.assert_array_equal(ens.bias(), REF[f"{prefix}/bias"], err_msg=f"{prefix} bias")
+    assert_same(leaves(ens), REF[f"{prefix}/leaves"], err_msg=f"{prefix} leaves")
+    assert_same(ens.bias(), REF[f"{prefix}/bias"], err_msg=f"{prefix} bias")
 
 
 def check_report(case, report):
@@ -49,7 +59,7 @@ def check_report(case, report):
     for key in EXACT:
         assert report[key] == expected[key], f"{case}: {key}"
     for key in SCALARS:
-        np.testing.assert_array_equal(report[key], expected[key], err_msg=f"{case}: {key}")
+        assert_same(report[key], expected[key], err_msg=f"{case}: {key}")
 
 
 def check_path(ens, start, train, hold, **settings):
@@ -126,5 +136,5 @@ def test_update(case):
         got = ens.update(Xh[i::2], yh[i::2], steps=3, sample_weight=wh[i::2]).update_report_
         assert got["steps"] == want["steps"]
         for key in ["objective_start", "objective"]:
-            assert got[key] == want[key] or (math.isnan(got[key]) and math.isnan(want[key])), f"{case}: {key}"
+            assert_same(got[key], want[key], err_msg=f"{case}: {key}")
     check_model(case, ens, prefix=f"{case}/after_update")

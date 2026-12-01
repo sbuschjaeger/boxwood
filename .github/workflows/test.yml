@@ -37,6 +37,8 @@ jobs:
           - {name: "Linux x86-64, GCC", os: ubuntu-24.04, cxx: g++}
           - {name: "Linux x86-64, Clang", os: ubuntu-24.04, cxx: clang++}
           - {name: "Linux ARM64, GCC", os: ubuntu-24.04-arm, cxx: g++}
+          # Not bit-exact: the tests accept 1e-6 to the references.
+          - {name: "Linux ARM64, GCC, fused multiply-add", os: ubuntu-24.04-arm, cxx: g++, cmake_args: -DBOXWOOD_FMA=ON}
           - {name: "macOS ARM64, Apple Clang", os: macos-latest, cxx: clang++}
           - {name: "Windows x86-64, MSVC", os: windows-latest, cxx: cl}
     defaults:
@@ -63,7 +65,7 @@ jobs:
       # Configured like the release preset, which takes Python from .venv/bin (not .venv/Scripts on Windows).
       - name: Build
         run: |
-          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.cmake_args }} \
                 -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
           cmake --build build/release -j 4
       - name: C++ tests

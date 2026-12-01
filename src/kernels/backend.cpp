@@ -88,4 +88,12 @@ std::vector<std::string> available_backends() {
   return out;
 }
 
+bool bit_exact() {
+#ifdef BOXWOOD_FMA
+  return false;
+#else
+  return true;
+#endif
+}
+
 }  // namespace boxwood

@@ -70,6 +70,17 @@
         "BOXWOOD_PYTHON": "OFF",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "fma",
+      "displayName": "Release with fused multiply-adds (not bit-exact)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/fma",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BOXWOOD_FMA": "ON",
+        "Python_EXECUTABLE": "${sourceDir}/.venv/bin/python"
+      }
     }
   ]
 }

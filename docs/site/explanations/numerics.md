@@ -11,9 +11,31 @@ margins on different CPUs. boxwood fixes the order by a rule that every backend 
 3. fit, pruning and update compute in float64 and round to float32 (or int8) only when they write the leaves
    back.
 
-So `predict` gives the same bits on AVX-512, AVX2 and the scalar backend, with any number of threads. The
-tests check this bit-exactly. float64 also keeps the sum of thousands of trees accurate: the import matches
-CatBoost within \(10^{-5}\) relative on all 51 test tasks.
+So `predict` gives the same bits on AVX-512, AVX2, NEON and the scalar backend, on every platform and with any
+number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees accurate:
+the import matches CatBoost within \(10^{-5}\) relative on all 51 test tasks.
+
+## Fused multiply-add
+
+A fused multiply-add computes \(a \cdot b + c\) with one rounding instead of two. GCC and Clang fuse by default
+wherever the CPU has the instruction, which is all of 64-bit ARM, but x86-64 only when built with `-mfma` or
+`-march=native`. So the same code would give different bits on ARM and on x86-64. boxwood therefore builds with
+`-ffp-contract=off` (MSVC doesn't fuse by default), and every platform gives the same bits.
+
+!!! warning "`BOXWOOD_FMA=ON` gives up bit-exactness"
+    The CMake option `BOXWOOD_FMA=ON` lets the compiler fuse. The results then depend on the platform and the
+    compiler, and `bw.bit_exact()` (`boxwood::bit_exact()` in C++) returns `False`. The tests then accept a
+    difference of \(10^{-6}\) to the bit-exact reference instead of requiring the same bits.
+
+    In our tests on x86-64 with `-mfma`, the predictions and the float32 leaves of a fit stayed bit-identical.
+    Only the float64 losses and the bias of a fit moved, by at most \(3 \cdot 10^{-16}\) relative. The gain is
+    small: a fit of 300 trees on 20,000 observations took the same 44 ms (regression) and 91 instead of 93 ms
+    (binary). Prediction only adds, so fusing doesn't change its speed.
+
+    ```bash
+    cmake --preset fma -DCMAKE_CXX_FLAGS=-mfma     # x86-64; on ARM the preset alone fuses
+    python -m pip install . -C cmake.define.BOXWOOD_FMA=ON
+    ```
 
 ## Int8 leaves
 

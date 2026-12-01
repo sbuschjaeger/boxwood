@@ -5,6 +5,7 @@ project(boxwood VERSION 0.1.0 LANGUAGES CXX)
 option(BOXWOOD_SANITIZE "Add -fsanitize=address,undefined (GCC/Clang only)" OFF)
 option(BOXWOOD_PYTHON "Build the Python extension module boxwood._boxwood" ${PROJECT_IS_TOP_LEVEL})
 option(BOXWOOD_TESTS "Build the C++ tests" ${PROJECT_IS_TOP_LEVEL})
+option(BOXWOOD_FMA "Let the compiler fuse multiply-adds (faster, no longer bit-exact across platforms)" OFF)
 
 # The SIMD backends of the target: x86-64 has AVX2 and AVX-512 (checked at run
 # time), AArch64 always has NEON. backend.cpp lists only the compiled ones.
@@ -59,12 +60,19 @@ else()
   set_source_files_properties(src/kernels/avx512_vbmi.cpp PROPERTIES
     COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma")
 endif()
-# No fused multiply-add anywhere: a*b+c stays a rounded multiply and a rounded
-# add, so the predictions, the losses and the fits give the same bits on every
-# platform and backend. GCC and Clang fuse by default where the CPU has FMA (all
-# of ARM64, x86-64 with -mfma); MSVC's default /fp:precise does not fuse.
-set(BOXWOOD_NO_FMA $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
-target_compile_options(boxwood PRIVATE ${BOXWOOD_NO_FMA})
+# By default no fused multiply-add anywhere: a*b+c stays a rounded multiply and a
+# rounded add, so the predictions, the losses and the fits give the same bits on
+# every platform and backend. GCC and Clang fuse by default where the CPU has FMA
+# (all of ARM64, x86-64 with -mfma); MSVC's default /fp:precise does not fuse.
+# BOXWOOD_FMA=ON lets the compiler fuse; the results then differ by rounding
+# (about 1e-12 relative per operation) between platforms, and bit_exact() is false.
+if(BOXWOOD_FMA)
+  set(BOXWOOD_FP_CONTRACT $<IF:$<CXX_COMPILER_ID:MSVC>,/fp:contract,-ffp-contract=fast>)
+  target_compile_definitions(boxwood PRIVATE BOXWOOD_FMA=1)
+else()
+  set(BOXWOOD_FP_CONTRACT $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+endif()
+target_compile_options(boxwood PRIVATE ${BOXWOOD_FP_CONTRACT})
 if(MSVC)
   target_compile_options(boxwood PRIVATE /W4)
 else()
@@ -121,7 +129,7 @@ if(BOXWOOD_PYTHON)
 
   nanobind_add_module(_boxwood NB_STATIC python/src/binding.cpp)
   target_link_libraries(_boxwood PRIVATE boxwood)
-  target_compile_options(_boxwood PRIVATE ${BOXWOOD_NO_FMA})
+  target_compile_options(_boxwood PRIVATE ${BOXWOOD_FP_CONTRACT})
 
   # The package lives in the build tree only: build/<preset>/python/boxwood holds
   # the module and the copied .py files, so PYTHONPATH=build/<preset>/python works.

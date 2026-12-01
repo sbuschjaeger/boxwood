@@ -167,6 +167,11 @@ struct ObliviousTreeEnsemble::Split {
 `std::vector<std::string> available_backends()`
 :   The backends available on this CPU, fastest first; the first is what `set_backend("")` picks.
 
+`bool bit_exact()`
+:   `true` unless boxwood was built with `BOXWOOD_FMA=ON`. Then the compiler may fuse multiply-adds, and results
+    can differ in the last bits between platforms. See
+    [Fused multiply-add](../explanations/numerics.md#fused-multiply-add).
+
 ## Errors
 
 ```cpp
