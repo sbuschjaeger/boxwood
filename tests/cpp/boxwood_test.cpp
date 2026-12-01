@@ -626,7 +626,7 @@ static void test_backends() {
   const std::vector<std::string> names = boxwood::available_backends();
   CHECK(!names.empty());
   const std::vector<size_t> row_counts = {1, 7, 31, 33, 255, 256, 257, 1000};
-  for (const auto [K, max_depth] : {std::pair{1u, 5}, std::pair{1u, 8}, std::pair{3u, 5}, std::pair{3u, 8}}) {
+  for (const auto& [K, max_depth] : {std::pair{1u, 5}, std::pair{1u, 8}, std::pair{3u, 5}, std::pair{3u, 8}}) {
     std::mt19937 rng(1234 + K);
     auto e = boxwood::ObliviousTreeEnsemble::from_catboost_json(random_numeric_model(K, 150, max_depth, rng));
     CHECK(e.info().n_trees == 150);

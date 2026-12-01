@@ -2,6 +2,16 @@
 // language boundary: arrays in, arrays out, errors as boxwood.Error (a subclass
 // of ValueError). All numeric work happens in the C++ library.
 
+// nanobind includes Python.h, which must come before every standard header: it defines feature macros
+// (_POSIX_C_SOURCE, _XOPEN_SOURCE) that the C library headers would otherwise define first.
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
+#include <nanobind/stl/vector.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -10,14 +20,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-
-#include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
-#include <nanobind/stl/optional.h>
-#include <nanobind/stl/pair.h>
-#include <nanobind/stl/string.h>
-#include <nanobind/stl/string_view.h>
-#include <nanobind/stl/vector.h>
 
 #include "boxwood/ensemble.hpp"
 #include "boxwood/refinable.hpp"
