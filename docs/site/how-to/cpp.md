@@ -6,14 +6,29 @@ The library is C++20 with no dependencies beyond the standard library. Everythin
 
 ## Add it to a CMake project
 
-```cmake
-set(BOXWOOD_PYTHON OFF CACHE BOOL "" FORCE)   # the library only, no Python module
-add_subdirectory(boxwood EXCLUDE_FROM_ALL)
-target_link_libraries(my_app PRIVATE boxwood)
+Install boxwood once and find it as a CMake package:
+
+```bash
+cmake --preset release && cmake --build build/release
+cmake --install build/release --prefix /opt/boxwood    # library, headers, CMake package
 ```
 
-`boxwood` is a static library target with its include directory attached. The SIMD backends are compiled with
-their own flags and chosen at run time, so the rest of your project needs no special flags.
+```cmake
+find_package(boxwood 0.1 CONFIG REQUIRED)              # configure with -DCMAKE_PREFIX_PATH=/opt/boxwood
+target_link_libraries(my_app PRIVATE boxwood::boxwood)
+```
+
+Or build it inside your project from a checkout; as a subproject it builds only the library (no tests, no Python
+module):
+
+```cmake
+add_subdirectory(boxwood EXCLUDE_FROM_ALL)
+target_link_libraries(my_app PRIVATE boxwood::boxwood)
+```
+
+`boxwood::boxwood` is a static library target with its include directory attached. The SIMD backends are compiled
+with their own flags and chosen at run time, so the rest of your project needs no special flags. The example
+`examples/02-cpp-serving` in the repository is a complete project of this kind.
 
 ## Load a model and predict
 

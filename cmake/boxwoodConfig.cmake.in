@@ -1,0 +1,8 @@
+# The CMake package of an installed boxwood: find_package(boxwood) defines the
+# static library target boxwood::boxwood with its include directory.
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+include("${CMAKE_CURRENT_LIST_DIR}/boxwoodTargets.cmake")
+check_required_components(boxwood)

@@ -1,12 +1,15 @@
 cmake_minimum_required(VERSION 3.21)
-project(boxwood CXX)
+project(boxwood VERSION 0.1.0 LANGUAGES CXX)
 
+# Inside another project (add_subdirectory), boxwood builds only the library by default.
 option(BOXWOOD_SANITIZE "Add -fsanitize=address,undefined (GCC/Clang only)" OFF)
-option(BOXWOOD_PYTHON "Build the Python extension module boxwood._boxwood" ON)
-option(BOXWOOD_TESTS "Build the C++ tests" ON)
+option(BOXWOOD_PYTHON "Build the Python extension module boxwood._boxwood" ${PROJECT_IS_TOP_LEVEL})
+option(BOXWOOD_TESTS "Build the C++ tests" ${PROJECT_IS_TOP_LEVEL})
 
 # The SIMD backends of the target: x86-64 has AVX2 and AVX-512 (checked at run
 # time), AArch64 always has NEON. backend.cpp lists only the compiled ones.
+include(GNUInstallDirs)
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(BOXWOOD_SIMD x86)
   set(BOXWOOD_SIMD_SOURCES src/kernels/avx2.cpp src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp)
@@ -33,11 +36,13 @@ add_library(boxwood STATIC
   src/fit/optimize.cpp
   src/fit/prune.cpp
   src/fit/refinable.cpp)
+add_library(boxwood::boxwood ALIAS boxwood)
 target_compile_features(boxwood PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(boxwood PUBLIC Threads::Threads)
 set_target_properties(boxwood PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(boxwood PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(boxwood PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set_source_files_properties(src/kernels/backend.cpp PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
 # The SIMD backends are the only files compiled with SIMD flags; they are
@@ -66,6 +71,22 @@ else()
     target_compile_options(boxwood PUBLIC -fsanitize=address,undefined)
     target_link_options(boxwood PUBLIC -fsanitize=address,undefined)
   endif()
+endif()
+
+# cmake --install puts the library, its headers and a CMake package (find_package(boxwood)
+# with the target boxwood::boxwood) under the prefix. A pip build (SKBUILD) installs only the
+# Python module into the wheel.
+if(NOT SKBUILD)
+  include(CMakePackageConfigHelpers)
+  install(TARGETS boxwood EXPORT boxwoodTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(DIRECTORY include/boxwood DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(EXPORT boxwoodTargets NAMESPACE boxwood:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/boxwood)
+  configure_package_config_file(cmake/boxwoodConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/boxwoodConfig.cmake"
+                                INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/boxwood)
+  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/boxwoodConfigVersion.cmake"
+                                   COMPATIBILITY SameMinorVersion)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/boxwoodConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/boxwoodConfigVersion.cmake"
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/boxwood)
 endif()
 
 if(BOXWOOD_TESTS)
@@ -118,5 +139,7 @@ if(BOXWOOD_PYTHON)
 
   # pip (pyproject.toml, scikit-build-core) puts the .py files into the wheel
   # itself and takes the module from this install rule.
-  install(TARGETS _boxwood LIBRARY DESTINATION boxwood)
+  if(SKBUILD)
+    install(TARGETS _boxwood LIBRARY DESTINATION boxwood)
+  endif()
 endif()
