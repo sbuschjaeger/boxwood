@@ -3,6 +3,7 @@
 
 #include "cityhash.hpp"
 
+#include <bit>
 #include <cstring>
 
 static_assert(std::endian::native == std::endian::little, "boxwood loads little-endian bytes");
