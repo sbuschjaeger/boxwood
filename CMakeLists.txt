@@ -46,23 +46,25 @@ target_include_directories(boxwood PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOUR
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set_source_files_properties(src/kernels/backend.cpp PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
 # The SIMD backends are the only files compiled with SIMD flags; they are
-# selected at run time by the CPU check in backend.cpp. -ffp-contract=off
-# keeps the int8 leaf multiply and the block add two separate operations, so
-# every backend gives the same bits (MSVC's default /fp:precise does not
-# contract).
+# selected at run time by the CPU check in backend.cpp.
 if(MSVC)
   set_source_files_properties(src/kernels/avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
   set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp
     PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
 else()
-  set_source_files_properties(src/kernels/scalar.cpp src/kernels/neon.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-  set_source_files_properties(src/kernels/avx2.cpp PROPERTIES
-    COMPILE_OPTIONS "-mavx2;-mfma;-ffp-contract=off")
+    set_source_files_properties(src/kernels/avx2.cpp PROPERTIES
+    COMPILE_OPTIONS "-mavx2;-mfma")
   set_source_files_properties(src/kernels/avx512.cpp PROPERTIES
-    COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx2;-mfma;-ffp-contract=off")
+    COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx2;-mfma")
   set_source_files_properties(src/kernels/avx512_vbmi.cpp PROPERTIES
-    COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-ffp-contract=off")
+    COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma")
 endif()
+# No fused multiply-add anywhere: a*b+c stays a rounded multiply and a rounded
+# add, so the predictions, the losses and the fits give the same bits on every
+# platform and backend. GCC and Clang fuse by default where the CPU has FMA (all
+# of ARM64, x86-64 with -mfma); MSVC's default /fp:precise does not fuse.
+set(BOXWOOD_NO_FMA $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+target_compile_options(boxwood PRIVATE ${BOXWOOD_NO_FMA})
 if(MSVC)
   target_compile_options(boxwood PRIVATE /W4)
 else()
@@ -119,6 +121,7 @@ if(BOXWOOD_PYTHON)
 
   nanobind_add_module(_boxwood NB_STATIC python/src/binding.cpp)
   target_link_libraries(_boxwood PRIVATE boxwood)
+  target_compile_options(_boxwood PRIVATE ${BOXWOOD_NO_FMA})
 
   # The package lives in the build tree only: build/<preset>/python/boxwood holds
   # the module and the copied .py files, so PYTHONPATH=build/<preset>/python works.
