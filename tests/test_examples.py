@@ -9,6 +9,7 @@ example in PlatformIO and, if it is on PATH, Espressif's QEMU.
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -51,8 +52,8 @@ def test_check_setup():
 
 
 def test_train_models_reproduces_the_committed_models(tmp_path):
-    """train_models.py writes the committed data, and with the CatBoost version that trained them, the
-    committed models and reference margins."""
+    """train_models.py writes the committed data, and with the CatBoost version that trained them on
+    x86-64, the committed models and reference margins."""
     python("00-prerequisites/train_models.py", "--out", tmp_path)
     for task in TASKS:
         for name in ("train.csv", "new.csv", "test.csv"):
@@ -60,6 +61,8 @@ def test_train_models_reproduces_the_committed_models(tmp_path):
         committed = json.loads((MODELS / task / "model.json").read_text(encoding="utf-8"))
         if f"tags/v{catboost.__version__}" not in committed["model_info"]["catboost_version_info"]:
             continue  # another CatBoost version may train other trees; the data must still match
+        if platform.machine().lower() not in ("x86_64", "amd64"):
+            continue  # CatBoost on ARM64 rounds some leaf values differently (in the last digits)
         assert model_without_run_info(tmp_path / task / "model.json") == model_without_run_info(
             MODELS / task / "model.json"), task
         assert (tmp_path / task / "expected.csv").read_bytes() == (MODELS / task / "expected.csv").read_bytes()
