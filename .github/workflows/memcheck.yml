@@ -1,0 +1,29 @@
+name: Memcheck
+
+# Memory errors and leaks: the C++ tests and the C++ example under Valgrind (tools/check_memory.sh), as
+# locally. One Linux runner suffices; the test workflow checks the other systems.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memcheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  valgrind:
+    name: Valgrind memcheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Valgrind, CMake and Ninja
+        run: sudo apt-get update && sudo apt-get install -y valgrind cmake ninja-build
+      - name: Check memory
+        env:
+          JOBS: "4"
+        run: tools/check_memory.sh

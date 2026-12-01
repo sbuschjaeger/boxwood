@@ -48,6 +48,8 @@ runs the examples in `examples/` as end-to-end tests: the C++ example needs CMak
 skipped.
 
 The `debug` preset builds the C++ library and tests with AddressSanitizer and UndefinedBehaviorSanitizer.
+`tools/check_memory.sh` builds the `valgrind` preset and runs the C++ tests and the C++ example under Valgrind's
+memcheck; it fails on any memory error or leak.
 
 ## The first model
 

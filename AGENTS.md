@@ -6,7 +6,9 @@ How it works is in `docs/site/explanations`.
 - Python: use `.venv/bin/python` of this repository (`cmake --preset` configures with it; a symlink to another
   venv works).
 - Build directories: `build/<preset>` only (`cmake --preset <name>`).
-- Tests: `(cd build/<preset> && ctest)` and `.venv/bin/python -m pytest tests` (needs `build/release`).
+- Tests: `(cd build/<preset> && ctest)` and `.venv/bin/python -m pytest tests` (needs `build/release`); the
+  examples in `examples/` are end-to-end tests (`tests/test_examples.py`). `tools/check_memory.sh` runs the C++
+  tests and the C++ example under Valgrind (CI runs it too).
 
 ## Code rules and style
 

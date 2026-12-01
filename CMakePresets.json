@@ -51,6 +51,16 @@
       }
     },
     {
+      "name": "valgrind",
+      "displayName": "Release with debug info for Valgrind (tools/check_memory.sh)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/valgrind",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BOXWOOD_PYTHON": "OFF"
+      }
+    },
+    {
       "name": "style",
       "displayName": "Compile commands for the style check (tools/check_style.sh)",
       "generator": "Ninja",
