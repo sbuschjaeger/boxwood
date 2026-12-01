@@ -1,10 +1,10 @@
 """The examples as end-to-end tests: every example runs as a user would run it and must succeed.
 
-Each example checks its own results (bit-exact margins, agreement with CatBoost, a refit that beats
-the trained model) and exits with an error if a check fails, so a test here only runs it and looks
-at the exit code. The Python examples run against the package of ``build/release`` (conftest.py),
-the C++ example against boxwood installed from ``build/release`` into a temporary prefix, the ESP32
-example in PlatformIO and, if it is on PATH, Espressif's QEMU.
+The examples only demonstrate, so a test here runs one and checks that it got to its last step. The
+bit-exact checks of the example models are in test_example_models.py. The Python examples run
+against the package of ``build/release`` (conftest.py), the C++ example against boxwood installed
+from ``build/release`` into a temporary prefix, the ESP32 example in PlatformIO and, if it is on
+PATH, Espressif's QEMU.
 """
 
 import json
@@ -69,17 +69,7 @@ def test_train_models_reproduces_the_committed_models(tmp_path):
 
 
 def test_python_serving():
-    assert "all checks passed" in python("01-python-serving/predict.py")
-
-
-def test_python_server():
-    out = python("01-python-serving/server.py", "--self-test")
-    assert out.count("equal to predict()") == len(TASKS)
-
-
-def test_python_speed():
-    """The timings are only printed; the script checks that every variant returns the same bits."""
-    assert "all checks passed" in python("01-python-serving/speed.py")
+    assert "7. saved" in python("01-python-serving/predict.py")
 
 
 @pytest.mark.skipif(shutil.which("cmake") is None, reason="needs CMake")
@@ -96,12 +86,15 @@ def test_cpp_serving(tmp_path):
         f"-DCMAKE_CXX_COMPILER={settings['CMAKE_CXX_COMPILER']}",
         *([f"-DCMAKE_MAKE_PROGRAM={settings['CMAKE_MAKE_PROGRAM']}"] if "CMAKE_MAKE_PROGRAM" in settings else []))
     run("cmake", "--build", build)
-    assert "all checks passed" in run(build / "serve", MODELS)
+    assert "predicts the same: yes" in run(build / "main", MODELS / "binary")
 
 
-@pytest.mark.parametrize("script", ["fit.py", "prune.py", "update.py"])
-def test_refinement(script):
-    assert "all checks passed" in python(f"03-refinement/{script}")
+def test_refinement():
+    assert "window 10" in python("03-refinement/refine.py")
+
+
+def test_benchmark():
+    assert "### categorical" in python("05-benchmark/benchmark.py", "--quick")
 
 
 @pytest.mark.skipif(shutil.which("pio") is None, reason="needs PlatformIO (pio)")
@@ -111,5 +104,4 @@ def test_esp32():
     run("pio", "run", "-d", EXAMPLES / "04-esp32", "-j", "8", timeout=1800)
     if shutil.which("qemu-system-xtensa") is None:
         pytest.skip("built the firmware; running it needs Espressif's qemu-system-xtensa on PATH")
-    out = python("04-esp32/run_qemu.py")
-    assert out.count("bit-exact") == len(TASKS) and "PASS" in out
+    assert "PASS" in python("04-esp32/run_qemu.py")

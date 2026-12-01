@@ -15,9 +15,9 @@ jobs=${JOBS:-8}
 cmake --preset valgrind >/dev/null
 cmake --build build/valgrind -j "$jobs"
 cmake --install build/valgrind --prefix build/valgrind/prefix >/dev/null
-cmake -S examples/02-cpp-serving -B build/valgrind/serve -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+cmake -S examples/02-cpp-serving -B build/valgrind/example -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
       -DCMAKE_PREFIX_PATH="$PWD/build/valgrind/prefix" >/dev/null
-cmake --build build/valgrind/serve -j "$jobs"
+cmake --build build/valgrind/example -j "$jobs"
 
 # nouserintercepts: Valgrind keeps the operator new the test program defines itself (tests/cpp/
 # count_allocations.cpp counts the allocations with it) instead of replacing it; it calls malloc, which
@@ -27,6 +27,6 @@ memcheck=("$valgrind" --tool=memcheck --leak-check=full --show-leak-kinds=defini
           --soname-synonyms=somalloc=nouserintercepts)
 echo "memcheck: build/valgrind/boxwood_test"
 "${memcheck[@]}" build/valgrind/boxwood_test
-echo "memcheck: build/valgrind/serve/serve examples/models"
-"${memcheck[@]}" build/valgrind/serve/serve examples/models
+echo "memcheck: build/valgrind/example/main examples/models/binary"
+"${memcheck[@]}" build/valgrind/example/main examples/models/binary
 echo "memcheck: no memory errors, no leaks"

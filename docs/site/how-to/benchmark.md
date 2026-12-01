@@ -1,11 +1,12 @@
 # Benchmark against CatBoost
 
-`experiments/bench_predict.py` measures `predict_margin` against CatBoost's `predict(prediction_type="RawFormulaVal")`
+[`examples/05-benchmark/benchmark.py`](https://github.com/sbuschjaeger/boxwood/tree/main/examples/05-benchmark) measures `predict_margin` against CatBoost's `predict(prediction_type="RawFormulaVal")`
 on the same model, for several scenarios:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 .venv/bin/python experiments/bench_predict.py              # all scenarios
-OPENBLAS_NUM_THREADS=1 .venv/bin/python experiments/bench_predict.py depth6 categorical
+python examples/05-benchmark/benchmark.py                       # all scenarios, a few minutes
+python examples/05-benchmark/benchmark.py depth6 categorical    # some of them
+python examples/05-benchmark/benchmark.py --quick               # small models: checks that it runs
 ```
 
 | scenario | model |

@@ -1,6 +1,6 @@
 # Performance
 
-Measured with [`experiments/bench_predict.py`](../how-to/benchmark.md) on an AMD Ryzen AI Max+ 395 (Zen 5) under
+Measured with [`examples/05-benchmark/benchmark.py`](../how-to/benchmark.md) on an AMD Ryzen AI Max+ 395 (Zen 5) under
 Linux, GCC 15.2, CatBoost 1.2.10. Each model has 1,000 trees and 20 numeric features; the times are `predict_margin`
 against CatBoost's `predict(prediction_type="RawFormulaVal")` on the same model, best of 5. The number in
 parentheses is the speedup over CatBoost with the same number of threads.

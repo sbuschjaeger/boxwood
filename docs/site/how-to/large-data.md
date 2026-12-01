@@ -53,4 +53,4 @@ Each call lowers the objective of its window (here from about 0.080 to 0.072). A
 unlike a `fit`, an update does not choose λ on a holdout and does not fall back to the start. With
 `optimizer="adam"` in the `fit`, Adam keeps its moments in the ensemble (and in its pickle) from window to window;
 its fixed step size (0.01 by default) can then raise a window's objective once the leaves are close to the
-optimum. See [Update a model online](../tutorials/online-update.md).
+optimum. See [Refine a model to new data](../tutorials/refine.md).

@@ -1,28 +1,26 @@
 # Examples
 
-Runnable examples of boxwood, from a Python script to a microcontroller. They share three small
-CatBoost models, one per task, and every example checks its own results and exits with an error if a
-check fails. `tests/test_examples.py` runs them all, so they are also boxwood's end-to-end tests, and
-CI runs them on every pull request. The tutorials and how-to guides in `docs/site` include their code
-(the sections between `--8<--` markers), so the code in the documentation is the code that runs.
+Runnable examples of boxwood, from a Python script to a microcontroller. Each one is a single file that you read
+from top to bottom: numbered steps, a comment before each that says what it does and why, and the results printed
+as it goes. They share three small CatBoost models, one per task, in [`models/`](models/).
 
 | Example | What it shows | Needs |
 |---|---|---|
 | [00-prerequisites](00-prerequisites/) | Check the setup; how the data and the models were made | Python, boxwood, CatBoost |
-| [01-python-serving](01-python-serving/) | Import, predict, backends, threads, save and load, int8, timings; an HTTP server | Python |
-| [02-cpp-serving](02-cpp-serving/) | The same from C++: `find_package(boxwood)`, a workspace, dictionary-encoded input, `from_bytes`, errors | CMake, a C++20 compiler |
-| [03-refinement](03-refinement/) | Refit the leaves to new data, prune, update online, int8 | Python |
-| [04-esp32](04-esp32/) | Predict on an ESP32, bit-exact with the host; run in QEMU or on a board | PlatformIO, QEMU (optional) |
+| [01-python-serving](01-python-serving/) | Import, predict, compare with CatBoost, speed, backends, threads, int8, save | Python |
+| [02-cpp-serving](02-cpp-serving/) | The same from C++, as a CMake project with `find_package(boxwood)` | CMake, a C++20 compiler |
+| [03-refinement](03-refinement/) | Adapt a model to new data: refit, prune, update online | Python |
+| [04-esp32](04-esp32/) | Predict on an ESP32, exactly as on the host; in QEMU or on a board | PlatformIO, QEMU (optional) |
+| [05-benchmark](05-benchmark/) | Time boxwood against CatBoost on larger models | Python |
 
-Run them from the repository root after `pip install .`:
+Run them from the repository root after `pip install .`, for example:
 
 ```bash
-python examples/00-prerequisites/check_setup.py
 python examples/01-python-serving/predict.py
-python examples/03-refinement/fit.py
 ```
 
-or all at once, against the development build in `build/release` (see `docs/site/getting-started.md`):
+The tutorials and how-to guides in `docs/site` show each example in full and explain it. `tests/test_examples.py`
+runs all of them, against the development build in `build/release`; CI runs them on every pull request:
 
 ```bash
 python -m pytest tests/test_examples.py -rs
@@ -46,6 +44,6 @@ combination with `color`).
 
 Everything is text. Features are float32 with nine significant digits and margins float64 with
 seventeen, so both read back as the same bits (in pandas with `float_precision="round_trip"`, in C and
-C++ with `strtof` and `strtod`); the serving examples compare with `expected.csv` bit for bit. An
+C++ with `strtof` and `strtod`); `tests/test_example_models.py` compares the predictions with `expected.csv` bit for bit. An
 empty numeric field is a missing value. [`00-prerequisites/train_models.py`](00-prerequisites/train_models.py)
 writes all of it; with the same CatBoost version (1.2.10) it writes the same files.

@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
-"""Write ``include/models.h``: the three example models and their test observations for the firmware.
+"""Write include/model.h: the binary model and its test observations, compiled into the firmware.
 
-The ESP32 has no file system with the models on it, so they are compiled into the firmware. Each
-model goes in as the bytes of boxwood's ``to_bytes`` (16 to 43 KiB; the CatBoost JSON would be 270 to
-470 KiB and need a JSON parser on the device). The test observations and boxwood's reference margins
-go in as C++ literals: nine significant digits read back to the same float32, seventeen to the same
-float64, so the firmware compares the same bits the host compares.
+A microcontroller has no file system with the model on it, so the model goes into the firmware as
+a byte array: the output of to_bytes() (17 KiB; the CatBoost JSON file is 270 KiB and would need a
+JSON parser on the device). The test observations go in as well, together with the margins boxwood
+computes for them here on the host, so the firmware can check that it computes the same numbers.
 
     python examples/04-esp32/prepare.py
 """
@@ -18,82 +16,56 @@ import pandas as pd
 import boxwood as bw
 
 HERE = Path(__file__).resolve().parent
-MODELS = HERE.parent / "models"
-TASKS = ("regression", "binary", "multiclass")
+MODEL_DIR = HERE.parent / "models" / "binary"
 
 
-def literal(value: float, digits: int, suffix: str = "") -> str:
-    """A C++ literal of `value`: NAN and INFINITY for the special values."""
+def c_float(value, suffix=""):
+    """A C++ literal for a float: nine significant digits give back the same float32, seventeen
+    (for the double margins) the same float64."""
     if math.isnan(value):
         return "NAN"
     if math.isinf(value):
         return "INFINITY" if value > 0 else "-INFINITY"
-    text = f"{value:.{digits}g}"
-    if suffix and not any(c in text for c in ".e"):
-        text += ".0"  # 1f is not a float literal, 1.0f is
+    text = f"{value:.9g}" if suffix else f"{value:.17g}"
+    if "." not in text and "e" not in text:
+        text += ".0"  # 1.0f is a float literal, 1f is not
     return text + suffix
 
 
-def task_block(task: str) -> "list[str]":
-    """The declarations of one task, in a namespace of its name."""
-    model = bw.ObliviousTreeEnsemble.from_catboost_json((MODELS / task / "model.json").read_text(encoding="utf-8"))
-    info = model.info()
-    test = pd.read_csv(MODELS / task / "test.csv", dtype={"color": str, "city": str}, float_precision="round_trip")
-    expected = pd.read_csv(MODELS / task / "expected.csv", float_precision="round_trip").to_numpy()
-    numeric = test.iloc[:, info["numeric_flat_index"]].to_numpy()
-    categorical = test.iloc[:, info["categorical_flat_index"]].to_numpy()
-    blob = model.to_bytes()
+model = bw.ObliviousTreeEnsemble.from_catboost_json((MODEL_DIR / "model.json").read_text(encoding="utf-8"))
+test = pd.read_csv(MODEL_DIR / "test.csv", dtype={"color": str, "city": str}).drop(columns="y")
+margin = model.predict_margin(test)
+blob = model.to_bytes()
+numeric = test[["x0", "x1", "x2", "x3", "x4", "x5"]].to_numpy()
 
-    lines = [f"namespace {task}_data {{", f"constexpr size_t n_rows = {len(test)};",
-             f"constexpr uint32_t n_numeric = {info['n_numeric']};",
-             f"constexpr uint32_t n_categorical = {info['n_categorical']};",
-             f"constexpr uint32_t n_outputs = {info['n_outputs']};",
-             f"alignas(8) const uint8_t model[{len(blob)}] = {{"]
-    lines += ["    " + ", ".join(str(b) for b in blob[i:i + 24]) + "," for i in range(0, len(blob), 24)]
-    lines.append("};")
-    lines.append("const float numeric[n_rows * n_numeric] = {")
-    lines += ["    " + ", ".join(literal(float(v), 9, "f") for v in row) + "," for row in numeric]
-    lines.append("};")
-    lines.append("// One column of n_rows values per categorical feature, in the model's order.")
-    lines.append("const std::string_view categorical[n_categorical * n_rows] = {")
-    lines += ["    " + ", ".join(f'"{v}"' for v in column) + "," for column in categorical.T]
-    lines.append("};")
-    lines.append("const double expected[n_rows * n_outputs] = {")
-    lines += ["    " + ", ".join(literal(float(v), 17) for v in row) + "," for row in expected]
-    lines.append("};")
-    lines.append(f"}}  // namespace {task}_data")
-    return lines
-
-
-def main() -> None:
-    out = HERE / "include" / "models.h"
-    out.parent.mkdir(exist_ok=True)
-    lines = ["// Written by prepare.py from examples/models; do not edit.", "#pragma once", "",
-             "#include <cmath>", "#include <cstddef>", "#include <cstdint>", "#include <string_view>", "",
-             "namespace models {", ""]
-    for task in TASKS:
-        lines += task_block(task) + [""]
-    lines += ["/// One model with its test observations and the margins the host computed for them.",
-              "struct Task {",
-              "  const char* name;",
-              "  const uint8_t* model;  // the bytes of to_bytes",
-              "  size_t model_size;",
-              "  size_t n_rows;",
-              "  uint32_t n_numeric, n_categorical, n_outputs;",
-              "  const float* numeric;               // n_rows x n_numeric, row-major",
-              "  const std::string_view* categorical;  // n_categorical columns of n_rows values",
-              "  const double* expected;             // n_rows x n_outputs",
-              "};",
-              "",
-              "const Task tasks[] = {"]
-    for task in TASKS:
-        d = f"{task}_data::"
-        lines.append(f'    {{"{task}", {d}model, sizeof {d}model, {d}n_rows, {d}n_numeric, {d}n_categorical, '
-                     f'{d}n_outputs, {d}numeric, {d}categorical, {d}expected}},')
-    lines += ["};", "", "}  // namespace models"]
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"wrote {out.relative_to(HERE)} ({out.stat().st_size // 1024} KiB)")
-
-
-if __name__ == "__main__":
-    main()
+lines = [
+    "// Written by prepare.py from examples/models/binary; do not edit.",
+    "#pragma once",
+    "#include <cmath>",
+    "#include <cstddef>",
+    "#include <cstdint>",
+    "#include <string_view>",
+    "",
+    f"constexpr size_t n_rows = {len(test)};",
+    "",
+    "// The model: the bytes of to_bytes().",
+    f"alignas(8) const uint8_t model_bytes[{len(blob)}] = {{",
+    *("    " + ", ".join(str(b) for b in blob[i:i + 24]) + "," for i in range(0, len(blob), 24)),
+    "};",
+    "",
+    "// The observations: six numbers per row, then one array per categorical feature.",
+    "const float numeric[n_rows * 6] = {",
+    *("    " + ", ".join(c_float(float(v), "f") for v in row) + "," for row in numeric),
+    "};",
+    "const std::string_view color[n_rows] = {" + ", ".join(f'"{v}"' for v in test["color"]) + "};",
+    "const std::string_view city[n_rows] = {" + ", ".join(f'"{v}"' for v in test["city"]) + "};",
+    "",
+    "// The margins boxwood computed on the host.",
+    "const double host_margin[n_rows] = {",
+    *("    " + ", ".join(c_float(float(v)) for v in margin[i:i + 6, 0]) + "," for i in range(0, len(margin), 6)),
+    "};",
+]
+out = HERE / "include" / "model.h"
+out.parent.mkdir(exist_ok=True)
+out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+print(f"wrote {out.relative_to(HERE)}: a model of {len(blob)} bytes and {len(test)} observations")

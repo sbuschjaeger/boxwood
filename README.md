@@ -66,10 +66,9 @@ print(report["splits_used"], "of", model.info()["n_splits"], "splits")
 
 ## Examples
 
-[`examples/`](examples/) has runnable examples on three shared models (regression, binary,
-multiclass): serving from Python and over HTTP, serving from C++ with `find_package(boxwood)`,
-refining a model to new data, and predicting on an ESP32 microcontroller, bit-exact with the host.
-They check their own results and run in CI as end-to-end tests.
+[`examples/`](examples/) has short, commented examples on three shared models (regression, binary,
+multiclass): serving from Python, serving from C++ with `find_package(boxwood)`, refining a model to
+new data, predicting on an ESP32 microcontroller, and a benchmark against CatBoost. CI runs them all.
 
 ## Documentation
 

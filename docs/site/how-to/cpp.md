@@ -30,34 +30,36 @@ target_link_libraries(my_app PRIVATE boxwood::boxwood)
 with their own flags and chosen at run time, so the rest of your project needs no special flags. The example
 `examples/02-cpp-serving` in the repository is a complete project of this kind.
 
-## Load a model and predict
+## The example
 
-The code below is from
-[`examples/02-cpp-serving/serve.cpp`](https://github.com/sbuschjaeger/boxwood/tree/main/examples/02-cpp-serving), a
-stand-alone CMake project that predicts the three example models and compares the margins with the reference bit
-for bit. Export the CatBoost model as JSON in Python (`model.save_model("model.json", format="json")`, with the
-training pool if the model has categorical features), and import it:
+[`examples/02-cpp-serving`](https://github.com/sbuschjaeger/boxwood/tree/main/examples/02-cpp-serving) is a
+stand-alone CMake project of this kind. Its `main.cpp` imports the example binary classifier from CatBoost's JSON
+file, reads the test observations into a `Batch`, predicts them all at once and one at a time, and saves the
+model as bytes. Export the CatBoost model in Python with `model.save_model("model.json", format="json")`. If the
+model has categorical features, pass the training pool as well (`pool=`). Then build and run the example:
 
-```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:load"
+```bash
+cmake --install build/release --prefix /tmp/boxwood
+cmake -S examples/02-cpp-serving -B build/example -DCMAKE_PREFIX_PATH=/tmp/boxwood
+cmake --build build/example && build/example/main examples/models/binary
 ```
 
-Then fill a `Batch` with the observations and predict:
-
 ```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:predict"
+--8<-- "examples/02-cpp-serving/main.cpp"
 ```
 
-`predict` gives the output of the task instead of the margin (identity, sigmoid or softmax). The example prints:
+It prints:
 
 ```text
-regression 100 trees, 1 output(s): bit-exact on 206 rows, 17366 bytes, one row 0.4 us
-binary     100 trees, 1 output(s): bit-exact on 206 rows, 17279 bytes, one row 0.5 us
-multiclass 100 trees, 3 output(s): bit-exact on 206 rows, 43522 bytes, one row 0.4 us
-error: batch.numeric size does not match n * n_numeric
-error: array does not fit the remaining bytes
-all checks passed
+1. imported a model with 100 trees, 6 numeric and 2 categorical features
+2. read 206 observations
+3. the first three probabilities: 0.295 0.167 0.620
+4. 206 observations in one call: 39.0 us
+   one observation per call: 0.4 us each
+5. saved 17279 bytes; the loaded model predicts the same: yes
 ```
+
+These are the probabilities the Python example prints: the same library computes the same bits.
 
 ## The Batch
 
@@ -71,49 +73,35 @@ all checks passed
 
 The spans point at your memory; the `Batch` copies nothing. `info().numeric_flat_index` and
 `categorical_flat_index` give the CatBoost column of every numeric and categorical feature, so you can pick the
-columns out of a wider table (the example's CSV files have CatBoost's column order).
+columns out of a wider table (the example's CSV file has CatBoost's column order).
 
-Categorical values can also come dictionary-encoded: each distinct value is then hashed once per call, not once
-per observation, and the margins are the same bits:
+Categorical values can also come dictionary-encoded, which is faster for many observations: for each feature,
+`categorical[c]` holds the distinct values (the dictionary) and `categorical_codes[c]` holds n indices into it.
+Each distinct value is then hashed once per call instead of once per observation, and the margins are the same
+bits.
 
-```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:encoded"
-```
+## Workspaces
 
-## One observation per call
-
-A server answering single requests reuses one `Batch` and points it at each observation in turn:
-
-```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:single"
-```
-
-With the workspace made up front, such a loop allocates no memory, not even on its first call; make it after
-`set_threads`, `set_backend` and `set_leaf_type`, which change what a call needs. Without a workspace argument, a
-prediction uses a workspace of the calling thread, which allocates on its first call only. A workspace serves one
-call at a time; give each thread its own.
+A `Workspace` holds the scratch memory of a prediction. With a workspace made up front, as in the example, a
+prediction allocates no memory, not even on its first call. Make it after `set_threads`, `set_backend` and
+`set_leaf_type`, because they change what a call needs. Without a workspace argument, a prediction uses a
+workspace of the calling thread, which allocates on its first call only. A workspace serves one call at a time,
+so give each thread its own.
 
 ## Save and load
 
-```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:bytes"
-```
-
-The bytes are the format of Python's `to_bytes`, so a model refit in Python can be deployed to C++ (see
-[Save and load a model](save-load.md)).
+`to_bytes()` and `from_bytes()` use the format of Python's `to_bytes`. So a model refit in Python can be deployed
+to C++ (see [Save and load a model](save-load.md)).
 
 ## Errors
 
-Every check happens at the API boundary (import, `from_bytes`, the shapes of the inputs) and throws
-`boxwood::Error`, a `std::runtime_error`. The kernels do not check and do not throw.
-
-```cpp
---8<-- "examples/02-cpp-serving/serve.cpp:errors"
-```
+Every check happens at the API boundary and throws `boxwood::Error`, a `std::runtime_error`. That covers the
+import, `from_bytes` with damaged or truncated bytes, and a `Batch` whose spans don't match `n` and the model. The
+kernels don't check and don't throw.
 
 ## Threads and backends
 
-`set_threads(n)` and `set_backend("avx2")` work as in Python (see [Fast inference](../tutorials/fast-inference.md)).
+`set_threads(n)` and `set_backend("avx2")` work as in Python (see [Serve a model from Python](../tutorials/serve-python.md#5-backends-and-threads)).
 A const `ObliviousTreeEnsemble` can be shared between threads for prediction.
 
 The full C++ API is in the [C++ reference](../reference/cpp.md).

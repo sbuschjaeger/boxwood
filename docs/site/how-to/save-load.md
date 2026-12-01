@@ -1,12 +1,15 @@
 # Save and load a model
 
 `to_bytes` serializes the model; `from_bytes` loads it, in Python or in C++. An `ObliviousTreeEnsemble` also
-pickles (and works with joblib), with the state of its last fit. The code is from
-[`examples/01-python-serving/predict.py`](https://github.com/sbuschjaeger/boxwood/tree/main/examples/01-python-serving):
+pickles (and works with joblib), with the state of its last fit:
 
 ```python
---8<-- "examples/01-python-serving/predict.py:save"
+blob = ens.to_bytes()                                # bytes
+loaded = bw.ObliviousTreeEnsemble.from_bytes(blob)   # predicts the same bits as ens
+same = pickle.loads(pickle.dumps(ens))               # also keeps the state of the last fit
 ```
+
+Step 7 of [Serve a model from Python](../tutorials/serve-python.md) runs this on the example model.
 
 The bytes hold the model: the encoder (borders, categories, CTR tables), the trees, the leaves (float32 or int8)
 and the bias. Floats are copied raw, so a round trip is bit-exact; the example models take 17 to 43 kB, against

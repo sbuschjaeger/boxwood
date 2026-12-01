@@ -14,11 +14,8 @@ nav = [
   { "Getting started" = "getting-started.md" },
   { "Tutorials" = [
     "tutorials/index.md",
-    { "Import a CatBoost model and predict" = "tutorials/import-and-predict.md" },
-    { "Refit the leaf values" = "tutorials/refit-leaves.md" },
-    { "Prune to a split budget" = "tutorials/prune.md" },
-    { "Update a model online" = "tutorials/online-update.md" },
-    { "Fast inference" = "tutorials/fast-inference.md" },
+    { "Serve a model from Python" = "tutorials/serve-python.md" },
+    { "Refine a model to new data" = "tutorials/refine.md" },
   ] },
   { "How to" = [
     "how-to/index.md",
