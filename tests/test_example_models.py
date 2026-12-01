@@ -29,12 +29,21 @@ def assert_same(got, want, err_msg=""):
         np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6, err_msg=err_msg)
 
 
+def read_exact(path):
+    """A CSV file with every number parsed by Python's float, which is exact; pandas' own parsers can be off
+    in the last bit. An empty field is NaN; the categorical columns stay strings."""
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    for column in frame.columns:
+        if column not in ("color", "city"):
+            frame[column] = [float(v) if v else float("nan") for v in frame[column]]
+    return frame
+
+
 def load(task):
-    """The model, the test features and the reference margins of `task`. float_precision="round_trip"
-    makes pandas parse every number exactly; its default parser can be off in the last bit."""
+    """The model, the test features and the reference margins of `task`."""
     text = (MODELS / task / "model.json").read_text(encoding="utf-8")
-    test = pd.read_csv(MODELS / task / "test.csv", dtype={"color": str, "city": str}, float_precision="round_trip")
-    expected = pd.read_csv(MODELS / task / "expected.csv", float_precision="round_trip").to_numpy()
+    test = read_exact(MODELS / task / "test.csv")
+    expected = read_exact(MODELS / task / "expected.csv").to_numpy()
     return text, test.drop(columns="y"), expected
 
 

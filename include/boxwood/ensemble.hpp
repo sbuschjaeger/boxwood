@@ -56,9 +56,9 @@ struct Batch {
 /// ObliviousTreeEnsemble::set_backend).
 std::vector<std::string> available_backends();
 
-/// Whether this build gives the same bits on every platform, compiler and backend.
-/// True unless boxwood was built with -DBOXWOOD_FMA=ON, which lets the compiler
-/// fuse multiply-adds; the results then differ in the last bits.
+/// Whether this build rounds a*b+c as a multiply and an add, as every platform
+/// does, rather than fused. True unless boxwood was built with -DBOXWOOD_FMA=ON;
+/// the results of a fit then differ in the last bits from other builds.
 bool bit_exact();
 
 /// Summary of the ensemble shape. The flat-index lists give the CatBoost column

@@ -43,7 +43,7 @@ combination with `color`).
 | `expected.csv` | boxwood's margins of `test.csv`, one column per output |
 
 Everything is text. Features are float32 with nine significant digits and margins float64 with
-seventeen, so both read back as the same bits (in pandas with `float_precision="round_trip"`, in C and
-C++ with `strtof` and `strtod`); `tests/test_example_models.py` compares the predictions with `expected.csv` bit for bit. An
+seventeen, so both read back as the same bits (with Python's `float`, in C and C++ with `strtof` and
+`strtod`); `tests/test_example_models.py` compares the predictions with `expected.csv` bit for bit. An
 empty numeric field is a missing value. [`00-prerequisites/train_models.py`](00-prerequisites/train_models.py)
 writes all of it; with the same CatBoost version (1.2.10) it writes the same files.

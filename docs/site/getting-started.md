@@ -51,7 +51,7 @@ The `debug` preset builds the C++ library and tests with AddressSanitizer and Un
 `tools/check_memory.sh` builds the `valgrind` preset and runs the C++ tests and the C++ example under Valgrind's
 memcheck; it fails on any memory error or leak.
 
-boxwood builds without fused multiply-adds, so every platform gives the same bits. The `fma` preset (CMake option
+boxwood builds without fused multiply-adds, so the arithmetic rounds the same on every platform. The `fma` preset (CMake option
 `BOXWOOD_FMA=ON`) lets the compiler fuse: slightly faster fits, but no longer bit-exact. See
 [Fused multiply-add](explanations/numerics.md#fused-multiply-add).
 

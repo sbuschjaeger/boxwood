@@ -11,16 +11,25 @@ margins on different CPUs. boxwood fixes the order by a rule that every backend 
 3. fit, pruning and update compute in float64 and round to float32 (or int8) only when they write the leaves
    back.
 
-So `predict` gives the same bits on AVX-512, AVX2, NEON and the scalar backend, on every platform and with any
-number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees accurate:
-the import matches CatBoost within \(10^{-5}\) relative on all 51 test tasks.
+So `predict_margin` gives the same bits on AVX-512, AVX2, NEON and the scalar backend, on every platform and with
+any number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees
+accurate: the import matches CatBoost within \(10^{-5}\) relative on all 51 test tasks.
+
+!!! note "`exp` and `log` come from the system"
+    The sigmoid and softmax of `predict`, the logistic and softmax losses of `fit`, `prune` and `update`, and
+    the Adam optimizer call `exp`, `log`, `log1p` and `pow` of the C++ standard library. Linux (glibc), macOS
+    and Windows round some of their results differently in the last bit. So on one system every backend and
+    thread count gives the same bits, but between systems these results can differ by about \(10^{-16}\)
+    relative; in CI it was at most \(4 \cdot 10^{-16}\). `predict_margin` uses only additions, which IEEE 754
+    rounds the same everywhere, so the margins stay identical on every system. The tests require the same bits
+    for the fit only on Linux, where the reference was recorded, and \(10^{-6}\) relative elsewhere.
 
 ## Fused multiply-add
 
 A fused multiply-add computes \(a \cdot b + c\) with one rounding instead of two. GCC and Clang fuse by default
 wherever the CPU has the instruction, which is all of 64-bit ARM, but x86-64 only when built with `-mfma` or
 `-march=native`. So the same code would give different bits on ARM and on x86-64. boxwood therefore builds with
-`-ffp-contract=off` (MSVC doesn't fuse by default), and every platform gives the same bits.
+`-ffp-contract=off` (MSVC doesn't fuse by default), so the arithmetic rounds the same on every platform.
 
 !!! warning "`BOXWOOD_FMA=ON` gives up bit-exactness"
     The CMake option `BOXWOOD_FMA=ON` lets the compiler fuse. The results then depend on the platform and the
