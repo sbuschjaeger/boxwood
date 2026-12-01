@@ -74,6 +74,11 @@ def test_python_server():
     assert out.count("equal to predict()") == len(TASKS)
 
 
+def test_python_speed():
+    """The timings are only printed; the script checks that every variant returns the same bits."""
+    assert "all checks passed" in python("01-python-serving/speed.py")
+
+
 @pytest.mark.skipif(shutil.which("cmake") is None, reason="needs CMake")
 def test_cpp_serving(tmp_path):
     """Install boxwood from build/release, build the example against it with find_package, run it."""
@@ -88,8 +93,9 @@ def test_cpp_serving(tmp_path):
     assert "all checks passed" in run(build / "serve", MODELS)
 
 
-def test_refinement():
-    assert "all checks passed" in python("03-refinement/refine.py")
+@pytest.mark.parametrize("script", ["fit.py", "prune.py", "update.py"])
+def test_refinement(script):
+    assert "all checks passed" in python(f"03-refinement/{script}")
 
 
 @pytest.mark.skipif(shutil.which("pio") is None, reason="needs PlatformIO (pio)")

@@ -4,7 +4,8 @@
 // observations and the margins boxwood computed for them on the host. The firmware loads every
 // model with from_bytes, predicts all observations with the scalar backend and compares the
 // margins with the host's as IEEE-754 bits; then it times one observation per call. It prints one
-// line per task and "PASS" or "FAIL" on the serial port (run_qemu.py waits for that line).
+// line per task and "PASS" or "FAIL" on the serial port (run_qemu.py waits for that line). The docs
+// include the section between the --8<-- markers.
 #include <Arduino.h>
 
 #include <cstring>
@@ -17,6 +18,7 @@
 namespace {
 
 bool check_task(const models::Task& task) {
+  // --8<-- [start:predict]
   const auto model = boxwood::ObliviousTreeEnsemble::from_bytes(std::as_bytes(std::span(task.model, task.model_size)));
   boxwood::Workspace workspace = model.make_workspace();  // so the predictions allocate nothing
 
@@ -26,6 +28,7 @@ bool check_task(const models::Task& task) {
   }
   std::vector<double> margin(task.n_rows * task.n_outputs);
   model.predict_margin(batch, margin, workspace);
+  // --8<-- [end:predict]
   // memcmp compares the bits: the same doubles, including the sign of a zero.
   size_t mismatches = 0;
   for (size_t i = 0; i < task.n_rows; ++i) {

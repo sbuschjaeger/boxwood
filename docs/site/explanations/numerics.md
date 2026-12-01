@@ -52,8 +52,8 @@ Rounding moves each leaf by at most half its step, so a margin moves by at most
 \]
 
 In practice the errors of different trees partly cancel, and the change is far below the bound: for the
-1,000-tree depth-6 model of the [fast inference tutorial](../tutorials/fast-inference.md) the largest change of
-a margin over 50,000 observations is 0.03, with a target of standard deviation 2.5.
+100-tree regression model of the [fast inference tutorial](../tutorials/fast-inference.md) the largest change of
+a margin over 50,000 observations is 0.019, with a target of standard deviation 2.2.
 
 Int8 is a separate leaf type, not a default: the margins are close to float32 but not equal. `fit`, `update`
 and pruning work in float64 also with int8 leaves and quantize the result again.

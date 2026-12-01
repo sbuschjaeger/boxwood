@@ -2,49 +2,30 @@
 
 CatBoost builds its trees greedily: each new tree's leaves are fit once, given the trees before it, and never
 change again. boxwood keeps CatBoost's splits and refits **all leaf values together**. With the splits fixed, the
-model is linear in the leaf values, so this is a convex problem that boxwood solves exactly in float64. See
+model is linear in the leaf values, so this is a convex problem that boxwood solves in float64. See
 [Refitting the leaves](../explanations/leaf-fit.md) for the details.
 
-A common use: train the trees on a sample (CatBoost's tree search is the expensive part), then fit the leaves on
-all the data.
+A common use is new data: the world changed after training, and the trees still split on the right features, but
+their leaf values are off. The example models were trained on `train.csv`; in `new.csv` the target depends more
+on `x0` and the effects of the cities are reversed. The code is from
+[`examples/03-refinement`](https://github.com/sbuschjaeger/boxwood/tree/main/examples/03-refinement): `data.py`
+cuts `new.csv` into 750 observations to fit on, 375 as the holdout and 375 to evaluate on, and `fit.py` refits.
 
-## Trees on a sample, leaves on everything
-
-```python
-import numpy as np
-from catboost import CatBoostRegressor
-import boxwood as bw
-
-rng = np.random.default_rng(2)
-
-def make(n):
-    X = rng.normal(size=(n, 8)).astype(np.float32)
-    y = np.sin(2 * X[:, 0]) + X[:, 1] * X[:, 2] + 0.5 * X[:, 3] ** 2 + rng.normal(scale=0.5, size=n)
-    return X, y
-
-X_small, y_small = make(2000)    # CatBoost sees only these observations
-X_big, y_big = make(40000)       # the leaves are refit on these
-X_hold, y_hold = make(5000)      # holdout: chooses the strength
-X_test, y_test = make(20000)
-
-cb = CatBoostRegressor(iterations=500, depth=6, verbose=0, random_seed=0).fit(X_small, y_small)
-
-def rmse(pred):
-    return float(np.sqrt(np.mean((pred - y_test) ** 2)))
-
-print("CatBoost", rmse(cb.predict(X_test)))     # about 0.59
-```
-
-Import and refit with the `path` strategy:
+## Refit with the penalty path
 
 ```python
-ote = bw.ObliviousTreeEnsemble.from_catboost(cb)
-report = ote.fit(X_big, y_big, X_hold, y_hold, strategy="path").fit_report_
-print("refit   ", rmse(ote.predict(X_test)[:, 0]))   # about 0.54
-print(report["lambda"], report["no_gain"])            # 0.01 False
+--8<-- "examples/03-refinement/fit.py:path"
 ```
 
-The test error drops from about 0.59 to 0.54 with the same 500 trees and the same 3,000 splits.
+The evaluation loss (RMSE for regression, log loss for the classifiers) of the trained model and of the refit:
+
+| model | trained | refit |
+|---|---|---|
+| regression | 1.5830 | 0.5452 |
+| binary | 0.5171 | 0.4258 |
+| multiclass | 0.6714 | 0.5807 |
+
+The same 100 trees and the same splits; only the leaf values and the bias changed, in a fraction of a second.
 
 ## What the fit does
 
@@ -70,22 +51,22 @@ The strategy picks \(\lambda\):
 The report shows each step of the path:
 
 ```python
-for step in report["path"]:
-    print(step["lambda"], round(step["holdout_loss"], 4), step["iterations"])
+--8<-- "examples/03-refinement/fit.py:report"
 ```
 
 ```text
-100.0 0.0785 5
-10.0 0.0774 14
-1.0 0.0734 97
-0.1 0.0671 92
-0.01 0.0646 195
-0.001 0.0683 200
-0.0001 0.0774 200
+  lambda 0.1, no_gain False; the path:
+    lambda 100     holdout loss 0.1251  2 steps
+    lambda 10      holdout loss 0.0868  2 steps
+    lambda 1       holdout loss 0.0271  4 steps
+    lambda 0.1     holdout loss 0.0146  7 steps
+    lambda 0.01    holdout loss 0.0176  6 steps
+    lambda 0.001   holdout loss 0.0253  4 steps
 ```
 
-The holdout loss falls until \(\lambda = 0.01\) and rises after: below that, the leaves start to fit the noise
-of the 40,000 observations. (The losses are in the units of the fit: half the squared error of \(y / \operatorname{std}(y)\).)
+For the regression model the holdout loss falls until \(\lambda = 0.1\) and rises after it: below that, the leaves
+start to fit the noise of the 750 observations. The path stops after two \(\lambda\) without improvement. (The
+losses are in the units of the fit: half the squared error of \(y / \operatorname{std}(y)\).)
 
 ## Never worse than the start
 
@@ -96,18 +77,35 @@ does not make a model worse on that holdout.
 ## The other strategies and optimizers
 
 ```python
-fixed = bw.ObliviousTreeEnsemble.from_catboost(cb)
-fixed.fit(X_big, y_big, strategy="fixed", lam=1.0)
-print("fixed     ", rmse(fixed.predict(X_test)[:, 0]))     # about 0.57
-
-early = bw.ObliviousTreeEnsemble.from_catboost(cb)
-early.fit(X_big, y_big, X_hold, y_hold, strategy="early_stop")
-print("early_stop", rmse(early.predict(X_test)[:, 0]))     # about 0.57
+--8<-- "examples/03-refinement/fit.py:strategies"
 ```
 
-The default optimizer, `"tree_newton"`, cycles over the trees and takes an exact Newton step per tree: each observation
-is in exactly one leaf of a tree, so the curvature of a tree's leaves is diagonal. `"adam"` and
-`"gradient_descent"` are the alternatives; which optimizer is the best default is still being measured.
+| model | trained | path | fixed (\(\lambda = 1\)) | early_stop | path with Adam |
+|---|---|---|---|---|---|
+| regression | 1.5830 | 0.5452 | 0.7779 | 0.7327 | 0.8378 |
+| binary | 0.5171 | 0.4258 | 0.4654 | 0.5171 | 0.4261 |
+| multiclass | 0.6714 | 0.5807 | 0.6155 | 0.6714 | 0.5870 |
+
+`early_stop` starts with \(\lambda = 10^{-4}\), and for both classifiers already its first step fits the 750
+observations so closely that the holdout loss rises: no step beats the start, so it keeps the trained model
+(`no_gain`), which is why its loss equals the trained model's. On this little data the path's stronger
+\(\lambda\) is the better choice.
+
+The default optimizer, `"tree_newton"`, cycles over the trees and takes an exact Newton step per tree: each
+observation is in exactly one leaf of a tree, so the curvature of a tree's leaves is diagonal. `"adam"` and
+`"gradient_descent"` are the alternatives; on these models the path with Adam ends at a higher loss than with
+Tree-Newton, for regression clearly.
+
+## Int8 leaves
+
+A model with int8 leaves refits the same way: the fit computes in float64 and stores the result as int8.
+
+```python
+--8<-- "examples/03-refinement/fit.py:int8"
+```
+
+Its evaluation losses (0.5457, 0.4258, 0.5807) are those of the float32 refit to three digits, at half to a third
+of the bytes.
 
 ## Classification
 
@@ -116,7 +114,7 @@ Classification works the same way; the loss is the logistic loss (binary) or the
 holds the labels `0 .. K-1` or an `(n, K)` array of probabilities.
 
 `fit` changes the ensemble and returns it; the report is `fit_report_`. The lambda of the chosen run is kept in
-`lambda_` and used by `update`; with `no_gain`, it is the lambda of the best run. The strategies are Python: each fit of the
-C++ core is for one λ, `fit` compares them.
+`lambda_` and used by `update`; with `no_gain`, it is the lambda of the best run. The strategies are Python: each
+fit of the C++ core is for one λ, `fit` compares them.
 
 Next: [Prune to a split budget](prune.md).

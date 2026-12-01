@@ -37,6 +37,7 @@ CATEGORICAL = ["color", "city"]
 COLORS = ["red", "green", "blue", "grey"]  # 4 values: CatBoost one-hot encodes them
 CITIES = [f"city_{j:02d}" for j in range(12)]  # 12 values: CatBoost uses CTR statistics
 N_TRAIN, N_NEW, N_TEST = 2000, 1500, 200
+# --8<-- [start:params]
 PARAMS = {
     "iterations": 100,
     "depth": 5,
@@ -49,6 +50,7 @@ PARAMS = {
     "verbose": False,
 }
 LOSS = {"regression": "RMSE", "binary": "Logloss", "multiclass": "MultiClass"}
+# --8<-- [end:params]
 
 
 def make_features(rng: np.random.Generator, n: int) -> pd.DataFrame:
@@ -144,13 +146,15 @@ def train(task: str, train_frame: pd.DataFrame) -> str:
     Returns:
         The text of ``save_model(format="json")``.
     """
+    # --8<-- [start:train]
     pool = Pool(train_frame[NUMERIC + CATEGORICAL], label=train_frame["y"], cat_features=CATEGORICAL)
-    model = CatBoost({**PARAMS, "loss_function": LOSS[task]})
+    model = CatBoost({**PARAMS, "loss_function": LOSS[task]})  # RMSE, Logloss or MultiClass
     model.fit(pool)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "model.json"
         model.save_model(str(path), format="json", pool=pool)  # the pool adds the category hash table
         return path.read_text(encoding="utf-8")
+    # --8<-- [end:train]
 
 
 def write_csv(frame: pd.DataFrame, path: Path) -> None:

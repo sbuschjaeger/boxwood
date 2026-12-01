@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/docs.yml"
       - "docs/**"
+      - "examples/**"
       - "python/**"
       - "include/**"
       - "src/**"
@@ -17,6 +18,7 @@ on:
     paths:
       - ".github/workflows/docs.yml"
       - "docs/**"
+      - "examples/**"
       - "python/**"
       - "include/**"
       - "src/**"

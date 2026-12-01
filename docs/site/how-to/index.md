@@ -5,4 +5,5 @@ Short recipes, one task each. They assume you know the basics from the [tutorial
 - [Fit on data larger than memory](large-data.md): memory-mapped arrays, and streams with `update`.
 - [Save and load a model](save-load.md): pickle, joblib and the binary format.
 - [Use boxwood from C++](cpp.md): link the library, build a `Batch`, predict.
+- [Run on a microcontroller](microcontroller.md): boxwood as a PlatformIO library, the model as bytes, on an ESP32.
 - [Benchmark against CatBoost](benchmark.md): reproduce the speed tables.

@@ -3,8 +3,11 @@
 [`serve.cpp`](serve.cpp) is a stand-alone CMake project that uses an installed boxwood through
 `find_package(boxwood)`. For each model it imports the CatBoost JSON, reads `test.csv`, predicts all
 observations with a workspace made up front (the call then allocates nothing) and compares the
-margins with `expected.csv` bit for bit; then it checks a model saved with `to_bytes` and loaded with
-`from_bytes`, and predicts one observation per call, as a server answering single requests.
+margins with `expected.csv` bit for bit; then it predicts the same observations dictionary-encoded,
+checks a model saved with `to_bytes` and loaded with `from_bytes`, predicts one observation per call,
+as a server answering single requests, and checks that a wrong shape and damaged bytes throw
+`boxwood::Error`. The how-to guide [Use boxwood from C++](../../docs/site/how-to/cpp.md) walks
+through it.
 
 ```bash
 # in the repository root: build boxwood and install it
@@ -20,6 +23,8 @@ build/serve/serve examples/models
 regression 100 trees, 1 output(s): bit-exact on 206 rows, 17366 bytes, one row 0.5 us
 binary     100 trees, 1 output(s): bit-exact on 206 rows, 17279 bytes, one row 0.5 us
 multiclass 100 trees, 3 output(s): bit-exact on 206 rows, 43522 bytes, one row 0.4 us
+error: batch.numeric size does not match n * n_numeric
+error: array does not fit the remaining bytes
 all checks passed
 ```
 
