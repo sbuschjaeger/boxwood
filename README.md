@@ -64,6 +64,13 @@ report = pruned.prune(X_refit, y_refit, X_hold, y_hold, split_budget=200).prune_
 print(report["splits_used"], "of", model.info()["n_splits"], "splits")
 ```
 
+## Examples
+
+[`examples/`](examples/) has runnable examples on three shared models (regression, binary,
+multiclass): serving from Python and over HTTP, serving from C++ with `find_package(boxwood)`,
+refining a model to new data, and predicting on an ESP32 microcontroller, bit-exact with the host.
+They check their own results and run in CI as end-to-end tests.
+
 ## Documentation
 
 On Python 3.11 and newer, the standard installation also installs Zensical and the API

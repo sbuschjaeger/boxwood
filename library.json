@@ -1,0 +1,19 @@
+{
+  "name": "boxwood",
+  "version": "0.1.0",
+  "description": "Oblivious tree ensembles from CatBoost: predict on microcontrollers with the scalar backend",
+  "keywords": ["catboost", "gradient boosting", "decision trees", "machine learning", "inference"],
+  "license": "MIT",
+  "repository": {"type": "git", "url": "https://github.com/sbuschjaeger/boxwood.git"},
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include",
+    "srcFilter": ["+<*.cpp>", "+<*/*.cpp>", "-<kernels/avx2.cpp>", "-<kernels/avx512.cpp>",
+                  "-<kernels/avx512_vbmi.cpp>", "-<kernels/neon.cpp>"],
+    "flags": ["-DBOXWOOD_SIMD_none", "-ffp-contract=off", "-std=gnu++20"],
+    "unflags": ["-std=gnu++11", "-std=gnu++14", "-std=gnu++17", "-std=gnu++2b"]
+  },
+  "export": {"include": ["include", "src", "library.json", "LICENSE", "README.md"]}
+}

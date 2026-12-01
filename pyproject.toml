@@ -35,7 +35,7 @@ build-dir = "build/pip"
 wheel.packages = ["python/boxwood"]
 # Only what a build needs (the ignore patterns of .gitignore are not applied to
 # every directory here).
-sdist.exclude = [".venv", "build", "logs", "catboost_info", "docs", "tests", "experiments", "zensical.toml"]
+sdist.exclude = [".venv", "build", "logs", "catboost_info", "docs", "tests", "experiments", "examples", "zensical.toml"]
 
 [tool.scikit-build.cmake.define]
 BOXWOOD_TESTS = "OFF"

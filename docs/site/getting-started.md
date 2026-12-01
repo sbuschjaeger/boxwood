@@ -42,7 +42,10 @@ To check the build, run the tests:
 ```
 
 The Python tests use the package in `build/release/python`; to test another copy, such as an unpacked wheel, set
-`BOXWOOD_PKG_DIR` to the folder that contains its `boxwood` folder.
+`BOXWOOD_PKG_DIR` to the folder that contains its `boxwood` folder. They include `tests/test_examples.py`, which
+runs the examples in `examples/` as end-to-end tests: the C++ example needs CMake, the ESP32 example PlatformIO
+(`pio`) and, to run the firmware, Espressif's QEMU (`qemu-system-xtensa`) on PATH; without them those tests are
+skipped.
 
 The `debug` preset builds the C++ library and tests with AddressSanitizer and UndefinedBehaviorSanitizer.
 
