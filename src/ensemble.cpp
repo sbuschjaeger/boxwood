@@ -109,9 +109,11 @@ void slice(const Batch& batch, size_t i0, size_t n, size_t n_numeric, Batch& chu
   }
 }
 
-/// Observations per chunk of a call on the CUDA backend: a multiple of block_size, and about 64 MB of codes.
+/// Observations per chunk of a call on the CUDA backend: a multiple of block_size, at most about 64 MB of codes
+/// and 2^20 observations (fewer leave the GPU idle: each thread walks all trees of one observation).
 size_t device_chunk(size_t n_features) {
-  const size_t blocks = std::clamp<size_t>((size_t{64} << 20) / (block_size * std::max<size_t>(n_features, 1)), 1, 256);
+  const size_t blocks =
+      std::clamp<size_t>((size_t{64} << 20) / (block_size * std::max<size_t>(n_features, 1)), 1, 4096);
   return blocks * block_size;
 }
 

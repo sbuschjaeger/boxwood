@@ -28,9 +28,10 @@ def test_cuda_is_never_the_default():
 
 
 def test_batches_larger_than_a_device_chunk():
-    """70,000 observations of 5 features are two chunks of the device call; also int8 leaves and leaf_index."""
+    """1.1 million observations are two chunks of the device call (at most 2^20 each); also int8 leaves and
+    leaf_index."""
     rng = np.random.default_rng(3)
-    X = rng.normal(size=(70_000, 5)).astype(np.float32)
+    X = rng.normal(size=(1_100_000, 5)).astype(np.float32)
     X[::97, 1] = np.nan
     y = X[:, 0] + np.sin(X[:, 2]) + rng.normal(scale=0.1, size=len(X))
     cb = CatBoostRegressor(iterations=40, depth=6, verbose=0, random_seed=0, thread_count=1).fit(X[:2000], y[:2000])

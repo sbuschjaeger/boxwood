@@ -162,6 +162,58 @@ __global__ void accumulate_kernel(Trees m, const uint8_t* __restrict__ leaf, siz
   }
 }
 
+/// The margins of at most max_outputs outputs straight from the codes, by the rule of accumulate_kernel, with the
+/// sums in registers: no leaf indices go through memory.
+template <uint32_t max_outputs>
+__global__ void predict_kernel(Trees m, const uint8_t* __restrict__ codes, size_t n, const double* __restrict__ bias,
+                               double* __restrict__ margins) {
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const size_t b = i / block_size, nb = min(block_size, n - b * block_size);
+  const uint8_t* c = codes + b * block_size * m.n_features + (i - b * block_size);
+  const uint32_t K = m.n_outputs;
+  double sum[max_outputs];
+  int32_t block[max_outputs];
+#pragma unroll
+  for (uint32_t k = 0; k < max_outputs; ++k) {
+    sum[k] = k < K ? bias[k] : 0.0;
+    block[k] = 0;
+  }
+  for (uint32_t t = 0; t < m.n_trees; ++t) {
+    uint32_t idx = 0;
+    const uint32_t s0 = m.split_begin[t];
+    for (uint32_t l = 0; l < m.depth[t]; ++l) {
+      const uint32_t s = s0 + l;
+      const uint8_t v = c[size_t{m.feature[s]} * nb];
+      const bool bit = m.kind[s] != 0 ? v == m.arg[s] : v > m.arg[s];
+      idx |= uint32_t{bit} << l;
+    }
+    if (!m.int8) {
+#pragma unroll
+      for (uint32_t k = 0; k < max_outputs; ++k) {
+        if (k < K) sum[k] = __dadd_rn(sum[k], static_cast<double>(m.leaves[m.leaf_out_begin[t * K + k] + idx]));
+      }
+    } else {
+#pragma unroll
+      for (uint32_t k = 0; k < max_outputs; ++k) {
+        if (k < K) block[k] += int32_t{m.leaves_q[m.leaf_out_begin[t * K + k] + idx]} * int32_t{m.mult[t]};
+      }
+      if ((t + 1) % int8_tree_block == 0 || t + 1 == m.n_trees) {
+        const double unit = m.unit[t / int8_tree_block];
+#pragma unroll
+        for (uint32_t k = 0; k < max_outputs; ++k) {
+          sum[k] = __dadd_rn(sum[k], __dmul_rn(unit, static_cast<double>(block[k])));
+          block[k] = 0;
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (uint32_t k = 0; k < max_outputs; ++k) {
+    if (k < K) margins[i * K + k] = sum[k];
+  }
+}
+
 /// out (cols x rows) = the transpose of in (rows x cols), both row-major, in tiles of 32 x 32.
 __global__ void transpose_kernel(const uint8_t* __restrict__ in, size_t rows, size_t cols, uint8_t* __restrict__ out) {
   __shared__ uint8_t tile[32][33];
@@ -292,13 +344,29 @@ void device_leaves(const DeviceModel& model, Staging& s, const uint8_t* codes, s
 void accumulate(const DeviceModel& model, const uint8_t* codes, size_t n, const double* bias, double* margins) {
   if (n == 0) return;
   Staging& s = staging();
-  device_leaves(model, s, codes, n);
-  s.bias.upload(bias, model.n_outputs);
-  s.margins.resize(n * model.n_outputs);
-  accumulate_kernel<<<blocks_for(n), threads_per_block>>>(model.trees(), s.leaf.get(), n, s.bias.get(),
-                                                          s.margins.get());
-  check_launch("accumulate_kernel");
-  s.margins.download(margins, n * model.n_outputs);
+  const uint32_t K = model.n_outputs;
+  s.bias.upload(bias, K);
+  s.margins.resize(n * K);
+  const unsigned blocks = blocks_for(n);
+  if (K <= 16) {
+    // Up to 16 outputs: one kernel from the codes, with the sums in registers.
+    s.codes.upload(codes, n * model.n_features);
+    const Trees trees = model.trees();
+    if (K == 1) {
+      predict_kernel<1><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
+    } else if (K <= 4) {
+      predict_kernel<4><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
+    } else {
+      predict_kernel<16><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
+    }
+    check_launch("predict_kernel");
+  } else {
+    // More outputs: the leaf indices first, then one output at a time.
+    device_leaves(model, s, codes, n);
+    accumulate_kernel<<<blocks, threads_per_block>>>(model.trees(), s.leaf.get(), n, s.bias.get(), s.margins.get());
+    check_launch("accumulate_kernel");
+  }
+  s.margins.download(margins, n * K);
 }
 
 void leaf_index(const DeviceModel& model, const uint8_t* codes, size_t n, uint8_t* out) {
