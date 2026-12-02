@@ -21,7 +21,7 @@ env:
   OPENBLAS_NUM_THREADS: "1"
   # The CatBoost version that trained examples/models: with it, the test of
   # examples/00-prerequisites also checks that retraining gives the committed models.
-  PYTHON_PACKAGES: cmake nanobind ninja numpy pandas scipy pytest catboost==1.2.10
+  PYTHON_PACKAGES: cmake nanobind ninja numpy pandas scipy scikit-learn pytest catboost==1.2.10
 
 jobs:
   # Every system and compiler builds the library and the Python module and runs all tests. The examples compare

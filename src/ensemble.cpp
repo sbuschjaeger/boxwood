@@ -564,6 +564,16 @@ std::vector<double> ObliviousTreeEnsemble::leaves(uint32_t tree) const {
 
 std::vector<double> ObliviousTreeEnsemble::bias() const { return bias_; }
 
+std::vector<ObliviousTreeEnsemble::NumericBorders> ObliviousTreeEnsemble::numeric_borders() const {
+  std::vector<NumericBorders> out;
+  for (size_t f = 0; f < numeric_column_.size(); ++f) {
+    const auto first = borders_.begin() + tables_->border_begin[f],
+               last = borders_.begin() + tables_->border_begin[f + 1];
+    out.push_back(NumericBorders{numeric_column_[f], std::vector<float>(first, last), nan_high_[f] != 0});
+  }
+  return out;
+}
+
 std::vector<ObliviousTreeEnsemble::Split> ObliviousTreeEnsemble::splits(uint32_t tree) const {
   BW_CHECK(tree < depth_.size(), "tree index out of range");
   const uint32_t F = static_cast<uint32_t>(numeric_column_.size());

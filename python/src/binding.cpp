@@ -245,6 +245,14 @@ NB_MODULE(_boxwood, m) {
           nb::arg("tree"))
       .def("leaves", &ObliviousTreeEnsemble::leaves, nb::arg("tree"))
       .def("bias", &ObliviousTreeEnsemble::bias)
+      .def("numeric_borders",
+           [](const ObliviousTreeEnsemble& self) {
+             nb::list out;
+             for (const ObliviousTreeEnsemble::NumericBorders& b : self.numeric_borders()) {
+               out.append(nb::make_tuple(b.column, nb::cast(b.borders), b.nan_high));
+             }
+             return out;
+           })
       .def("__copy__", [](const ObliviousTreeEnsemble& self) { return ObliviousTreeEnsemble(self); });
 
   nb::class_<TreeNewton>(m, "TreeNewton").def(nb::init<>());

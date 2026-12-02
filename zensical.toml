@@ -24,6 +24,7 @@ nav = [
     { "Use boxwood from C++" = "how-to/cpp.md" },
     { "Run on a microcontroller" = "how-to/microcontroller.md" },
     { "Run on a GPU" = "how-to/gpu.md" },
+    { "Export to scikit-learn" = "how-to/export.md" },
     { "Benchmark against CatBoost" = "how-to/benchmark.md" },
   ] },
   { "Explanations" = [

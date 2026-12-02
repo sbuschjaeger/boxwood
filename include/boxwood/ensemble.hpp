@@ -202,6 +202,19 @@ class ObliviousTreeEnsemble {
   /// The bias, K values.
   std::vector<double> bias() const;
 
+  /// The borders of a numeric feature that the trees split on: its column of
+  /// Batch::numeric, its borders in ascending order (a split with arg a tests
+  /// x > borders[a]), and whether a missing value counts as above all borders.
+  struct NumericBorders {
+    uint32_t column;
+    std::vector<float> borders;
+    bool nan_high;
+  };
+
+  /// The borders of every numeric feature the trees split on, in the order of
+  /// the numeric split features.
+  std::vector<NumericBorders> numeric_borders() const;
+
   /// Choose the backend by name ("scalar", "avx2", "avx512", "avx512_vbmi",
   /// "neon", "cuda"); "" selects the best CPU backend. With "cuda" the device
   /// evaluates the trees of predict_margin, predict and leaf_index (bit-exact

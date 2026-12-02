@@ -20,6 +20,8 @@ directly (`import boxwood as bw; bw.ObliviousTreeEnsemble`).
 
 ::: boxwood.ensemble.categorical_columns
 
+::: boxwood.export.to_sklearn
+
 ## Module functions
 
 `boxwood.backends() -> list[str]`

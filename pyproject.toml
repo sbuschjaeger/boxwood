@@ -30,8 +30,8 @@ docs = [
     "mkdocstrings-python; python_version >= '3.11'",
     "mkdocs>=1.6,<2; python_version >= '3.11'",
 ]
-# The tests (`python -m pytest tests`).
-test = ["pytest", "scipy"]
+# The tests (`python -m pytest tests`); scikit-learn for the tests of the export.
+test = ["pytest", "scipy", "scikit-learn"]
 # The development build of docs/site/getting-started.md: the tests, the documentation and the build tools.
 dev = ["boxwood[docs,test]", "nanobind>=2.0", "cmake>=3.21", "ninja"]
 

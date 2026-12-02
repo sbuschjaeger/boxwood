@@ -692,6 +692,24 @@ class ObliviousTreeEnsemble:
         k = info["n_outputs"]
         return [np.asarray(self._inner.leaves(t)).reshape(-1, k) for t in range(info["n_trees"])]
 
+    def to_sklearn(self, X=None):
+        """The ensemble as a scikit-learn gradient boosting model with the same margins; see
+        :func:`boxwood.export.to_sklearn`.
+
+        Args:
+            X: Optional observations whose count per node goes into the exported trees.
+
+        Returns:
+            A fitted ``GradientBoostingRegressor`` or ``GradientBoostingClassifier``.
+
+        Raises:
+            ValueError: If the model has categorical features.
+            ImportError: Without scikit-learn.
+        """
+        from boxwood.export import to_sklearn
+
+        return to_sklearn(self, X)
+
     def bias(self) -> np.ndarray:
         """The bias, one float64 value per output.
 
