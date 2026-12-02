@@ -9,21 +9,25 @@ python -m pip install .
 ```
 
 pip builds the C++ extension with CMake (through scikit-build-core, in `build/pip`) and installs `numpy`,
-`pandas` and `catboost` with it. On Python 3.11 and newer, the same command installs
-Zensical and its API documentation dependencies. From the repository root, run `python -m zensical serve`
-for a live preview or `python -m zensical build --clean` to generate HTML in `build/site`.
+`pandas` and `catboost` with it. The extras add the tools of the repository:
+
+| Extra | Installs | For |
+|---|---|---|
+| `.[test]` | pytest, SciPy | the Python tests |
+| `.[docs]` | Zensical, mkdocstrings (Python 3.11 and newer) | the documentation: `python -m zensical serve` for a live preview, `python -m zensical build --clean` for HTML in `build/site` |
+| `.[dev]` | both, and nanobind, CMake, Ninja | the development build below |
 
 To build offline with the required packages already installed, including `scikit-build-core`
 and `nanobind`, run `python -m pip install --no-build-isolation .`.
 
 ## Build for development
 
-The development build needs CMake 3.21 or newer, Ninja, and nanobind in the project's Python environment.
-The Python tests also need pytest.
+The development build needs CMake 3.21 or newer, Ninja, and nanobind in the project's Python environment, which
+the `dev` extra installs, together with the tools of the tests and the documentation.
 
 ```bash
 python -m venv .venv
-.venv/bin/python -m pip install . "nanobind>=2.0" pytest
+.venv/bin/python -m pip install ".[dev]"
 cmake --preset release           # configures build/release with .venv/bin/python
 cmake --build build/release -j8
 ```

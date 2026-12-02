@@ -330,6 +330,82 @@ __global__ void predict_kernel(Trees m, Codes codes, const double* __restrict__ 
   }
 }
 
+/// predict_kernel for few observations: one warp per observation. Lane l evaluates tree t0 + l of every 32 trees, so
+/// the loads of 32 trees overlap, and lane 0 adds their leaf values in tree order (int8: the block sums are exact
+/// integers, added per block in block order), so the bits are those of predict_kernel.
+template <uint32_t max_outputs>
+__global__ void predict_warp_kernel(Trees m, Codes codes, const double* __restrict__ bias,
+                                    double* __restrict__ margins) {
+  const size_t i = (blockIdx.x * size_t{blockDim.x} + threadIdx.x) / 32;
+  const unsigned lane = threadIdx.x % 32;
+  if (i >= codes.n) return;  // the whole warp
+  const ObsCodes c = obs_codes(codes, i);
+  const uint32_t K = m.n_outputs;
+  double sum[max_outputs];
+  int32_t block[max_outputs];
+#pragma unroll
+  for (uint32_t k = 0; k < max_outputs; ++k) {
+    sum[k] = k < K ? bias[k] : 0.0;
+    block[k] = 0;
+  }
+  for (uint32_t t0 = 0; t0 < m.n_trees; t0 += 32) {
+    const uint32_t t = t0 + lane;
+    const uint32_t count = min(32u, m.n_trees - t0);
+    double value[max_outputs];
+    int32_t q[max_outputs];
+    if (lane < count) {
+      uint32_t idx = 0;
+      const uint32_t s0 = m.split_begin[t];
+      for (uint32_t l = 0; l < m.depth[t]; ++l) {
+        const uint32_t s = s0 + l;
+        const uint8_t v = c[m.feature[s]];
+        const bool bit = m.kind[s] != 0 ? v == m.arg[s] : v > m.arg[s];
+        idx |= uint32_t{bit} << l;
+      }
+#pragma unroll
+      for (uint32_t k = 0; k < max_outputs; ++k) {
+        if (k < K) {
+          if (!m.int8) {
+            value[k] = static_cast<double>(m.leaves[m.leaf_out_begin[t * K + k] + idx]);
+          } else {
+            q[k] = int32_t{m.leaves_q[m.leaf_out_begin[t * K + k] + idx]} * int32_t{m.mult[t]};
+          }
+        }
+      }
+    }
+    for (uint32_t j = 0; j < count; ++j) {
+#pragma unroll
+      for (uint32_t k = 0; k < max_outputs; ++k) {
+        if (k >= K) continue;
+        if (!m.int8) {
+          const double v = __shfl_sync(0xffffffffu, value[k], j);
+          sum[k] = __dadd_rn(sum[k], v);
+        } else {
+          block[k] += __shfl_sync(0xffffffffu, q[k], j);
+        }
+      }
+      const uint32_t tj = t0 + j;
+      if (m.int8 && ((tj + 1) % int8_tree_block == 0 || tj + 1 == m.n_trees)) {
+        const double unit = m.unit[tj / int8_tree_block];
+#pragma unroll
+        for (uint32_t k = 0; k < max_outputs; ++k) {
+          sum[k] = __dadd_rn(sum[k], __dmul_rn(unit, static_cast<double>(block[k])));
+          block[k] = 0;
+        }
+      }
+    }
+  }
+  if (lane == 0) {
+#pragma unroll
+    for (uint32_t k = 0; k < max_outputs; ++k) {
+      if (k < K) margins[i * K + k] = sum[k];
+    }
+  }
+}
+
+/// Batches of fewer observations take predict_warp_kernel.
+constexpr size_t max_warp_predict = 8192;
+
 /// out (cols x rows) = the transpose of in (rows x cols), both row-major, in tiles of 32 x 32.
 __global__ void transpose_kernel(const uint8_t* __restrict__ in, size_t rows, size_t cols, uint8_t* __restrict__ out) {
   __shared__ uint8_t tile[32][33];
@@ -565,7 +641,14 @@ void accumulate(const DeviceModel& model, const Chunk& chunk, const double* bias
   const Trees trees = model.trees();
   // Up to 16 outputs: one kernel from the codes, with the sums in registers. More: the leaf indices first, then
   // one output at a time.
-  if (K == 1) {
+  const unsigned warp_blocks = blocks_for(n * 32);
+  if (n < max_warp_predict && K <= 4) {
+    if (K == 1) {
+      predict_warp_kernel<1><<<warp_blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
+    } else {
+      predict_warp_kernel<4><<<warp_blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
+    }
+  } else if (K == 1) {
     predict_kernel<1><<<blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
   } else if (K <= 4) {
     predict_kernel<4><<<blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());

@@ -20,11 +20,20 @@ dependencies = [
     "numpy>=1.21.6",
     "pandas>=1.3.5",
     "catboost>=1.0.6",
-    # Zensical requires Python 3.11. The API renderer uses the MkDocs 1.x plugin API.
+]
+
+[project.optional-dependencies]
+# The documentation (`pip install ".[docs]"`). Zensical requires Python 3.11; the API renderer uses the MkDocs 1.x
+# plugin API.
+docs = [
     "zensical; python_version >= '3.11'",
     "mkdocstrings-python; python_version >= '3.11'",
     "mkdocs>=1.6,<2; python_version >= '3.11'",
 ]
+# The tests (`python -m pytest tests`).
+test = ["pytest", "scipy"]
+# The development build of docs/site/getting-started.md: the tests, the documentation and the build tools.
+dev = ["boxwood[docs,test]", "nanobind>=2.0", "cmake>=3.21", "ninja"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

@@ -78,8 +78,8 @@ reports that.
 The documentation is at https://sbuschjaeger.github.io/boxwood/, built from `docs/site` on every push to `main`.
 To build it locally:
 
-On Python 3.11 and newer, the standard installation also installs Zensical and the API
-documentation dependencies. Run either command from the repository root.
+Install the documentation tools with `python -m pip install ".[docs]"` (Python 3.11 and newer), then run either
+command from the repository root.
 
 ```bash
 python -m zensical serve          # Live preview

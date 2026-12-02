@@ -55,9 +55,9 @@ On a machine with an RTX 4090 and an x86-64 CPU with AVX2 it printed:
 1. backends: ['avx2', 'scalar', 'cuda']
 2. 206 observations, the GPU's margins equal the CPU's: True
 3. time per call:
-   avx2, 1 thread   200,000 observations   19.0 ms, one observation    12 µs
-   avx2, 8 threads  200,000 observations   12.2 ms, one observation    12 µs
-   cuda, 8 threads  200,000 observations    9.3 ms, one observation    85 µs
+   avx2, 1 thread   200,000 observations   17.1 ms, one observation    12 µs
+   avx2, 8 threads  200,000 observations   10.8 ms, one observation    13 µs
+   cuda, 8 threads  200,000 observations    7.6 ms, one observation    43 µs
 4. refit on the GPU: penalty 0.1 (CPU: 0.1), holdout loss 0.394401, 3e-16 from the CPU's
 5. the saved GPU refit, loaded on the CPU, predicts the same: True
 ```
@@ -87,13 +87,14 @@ A model of 1,000 trees of depth 6 on 20 numeric features, on an RTX 4090 and an 
 
 | Observations | CPU (AVX2), 8 threads | GPU, input in host memory | GPU, input in GPU memory |
 |---:|---:|---:|---:|
-| 1 | 0.004 ms | 0.61 ms | 0.61 ms |
-| 1,000 | 0.42 ms | 0.69 ms | 0.68 ms |
-| 50,000 | 2.8 ms | 1.07 ms | 0.81 ms |
-| 1,000,000 | 52.6 ms | 13.6 ms | 8.9 ms |
+| 1 | 0.004 ms | 0.09 ms | 0.10 ms |
+| 1,000 | 0.42 ms | 0.13 ms | 0.12 ms |
+| 50,000 | 2.8 ms | 1.00 ms | 0.73 ms |
+| 1,000,000 | 52.6 ms | 12.6 ms | 7.9 ms |
 
-Below a few thousand observations the CPU is faster: a GPU call has a fixed cost, and one GPU thread walks all
-trees of an observation.
+For a single observation or a few, the CPU is faster: a GPU call has a fixed cost of tens of microseconds (the
+copies, the kernel launches). Below 8,192 observations a warp of 32 GPU threads evaluates the trees of one
+observation, 32 at a time; larger batches take one thread per observation.
 
 With categorical features the GPU looks up the CTR tables too. A model of 1,000 trees on 10 numeric and 4
 categorical features (CTR combinations included) took 34 ms for 1,000,000 observations on the GPU, with one or
