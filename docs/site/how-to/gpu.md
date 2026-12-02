@@ -92,8 +92,19 @@ A model of 1,000 trees of depth 6 on 20 numeric features, on an RTX 4090 and an 
 | 1,000,000 | 52.6 ms | 13.6 ms | 8.9 ms |
 
 Below a few thousand observations the CPU is faster: a GPU call has a fixed cost, and one GPU thread walks all
-trees of an observation. A TreeNewton fit of 300 trees on 500,000 observations took 0.86 s on the GPU instead of
-12.0 s on one CPU core (regression), and 1.05 s instead of 26.5 s (binary).
+trees of an observation.
+
+A fit runs every TreeNewton sweep on the GPU and waits for it once per sweep. Ten sweeps over 300 trees of depth
+6 (the CPU fit runs on one core):
+
+| Observations | Regression, CPU | Regression, GPU | Binary, CPU | Binary, GPU |
+|---:|---:|---:|---:|---:|
+| 2,000 | 0.036 s | 0.089 s | 0.085 s | 0.098 s |
+| 20,000 | 0.30 s | 0.13 s | 0.87 s | 0.15 s |
+| 500,000 | 12.1 s | 0.84 s | 26.2 s | 1.03 s |
+
+Each tree's step is a short chain of GPU kernels that wait for each other, a few microseconds each, so a fit on
+fewer than about 10,000 observations is faster on the CPU.
 
 ## Numerics
 
