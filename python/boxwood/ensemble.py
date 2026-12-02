@@ -175,6 +175,7 @@ class ObliviousTreeEnsemble:
         # The columns never change after the import, so predict does not ask
         # the core for them on every call.
         self._num_idx, self._cat_idx = info["numeric_flat_index"], info["categorical_flat_index"]
+        self._plain_numeric = not self._cat_idx and list(self._num_idx) == list(range(len(self._num_idx)))
 
     @classmethod
     def from_catboost(cls, model, leaf_type: str = "float32") -> "ObliviousTreeEnsemble":
@@ -243,6 +244,11 @@ class ObliviousTreeEnsemble:
             ValueError: If ``X`` is not two-dimensional or its column count
                 differs from ``n_numeric + n_categorical``.
         """
+        # The common case first, with the fewest checks: a float32 C-contiguous array of a numeric model whose
+        # columns are in the model's order goes to the core as it is.
+        if (type(X) is np.ndarray and X.dtype == np.float32 and X.ndim == 2 and self._plain_numeric
+                and X.shape[1] == len(self._num_idx) and X.flags.c_contiguous):
+            return X, []
         num_idx, cat_idx = self._num_idx, self._cat_idx
         if _on_device(X):
             return self._device_X(X), []
