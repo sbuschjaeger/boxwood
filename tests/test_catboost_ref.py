@@ -73,7 +73,7 @@ def assert_margins(path, model, X_test):
     BinarizedTargetMeanValue predicts differently after a JSON round trip).
     """
     expected = model.predict(X_test, prediction_type="RawFormulaVal").reshape(len(X_test), -1)
-    got = CatBoostRef(json.loads(path.read_text())).margin(X_test)
+    got = CatBoostRef(json.loads(path.read_text(encoding="utf-8"))).margin(X_test)
     assert got.shape == expected.shape
     assert_close(got, expected)
     bw_got = bw.ObliviousTreeEnsemble.from_catboost(model).predict_margin(X_test)
@@ -95,7 +95,7 @@ def test_cat_hash_matches_model(tmp_path):
     X = pd.DataFrame({"c": strings})
     y = np.array([i % 2 for i in range(len(strings))])
     path, model = train_save(tmp_path, X, y, "hash", cats=["c"], iterations=10, depth=2)
-    entries = json.loads(path.read_text())["features_info"]["cat_features_hash"]
+    entries = json.loads(path.read_text(encoding="utf-8"))["features_info"]["cat_features_hash"]
     assert {len(e["value"]) for e in entries} >= set(range(0, 71))
     assert len(entries) == len(strings)
     for e in entries:
@@ -105,7 +105,7 @@ def test_cat_hash_matches_model(tmp_path):
 def test_binary_with_combinations(tmp_path):
     X, y = make_data()
     path, model = train_save(tmp_path, X, y, "binary", loss_function="Logloss", max_ctr_complexity=4)
-    ctrs = json.loads(path.read_text())["features_info"]["ctrs"]
+    ctrs = json.loads(path.read_text(encoding="utf-8"))["features_info"]["ctrs"]
     assert any(len(c["elements"]) > 1 for c in ctrs), "expected combination CTRs"
     assert_margins(path, model, with_unseen(X))
 
@@ -129,7 +129,7 @@ def test_multiclass(tmp_path):
 def test_one_hot(tmp_path):
     X, y = make_data()
     path, model = train_save(tmp_path, X, y, "onehot", one_hot_max_size=4, max_ctr_complexity=4)
-    info = json.loads(path.read_text())["features_info"]
+    info = json.loads(path.read_text(encoding="utf-8"))["features_info"]
     assert any(c.get("values") is not None for c in info["categorical_features"]), "expected a one-hot feature"
     assert any(e["combination_element"] == "cat_feature_exact_value"
                for c in info["ctrs"] for e in c["elements"]), "expected a one-hot value in a combination"
@@ -150,7 +150,7 @@ def test_single_ctr_type(tmp_path, ctr_type, loss):
                          simple_ctr=[ctr_type], combinations_ctr=[ctr_type], max_ctr_complexity=4)
     except Exception as exc:  # CatBoost refuses some CTR types on CPU
         pytest.skip(f"{ctr_type} refused on CPU: {exc}")
-    ctrs = json.loads(path.read_text())["features_info"]["ctrs"]
+    ctrs = json.loads(path.read_text(encoding="utf-8"))["features_info"]["ctrs"]
     assert {c["ctr_type"] for c in ctrs} == {ctr_type}
     assert_margins(path, model, with_unseen(X))
 
@@ -170,7 +170,7 @@ def test_nan_mode(tmp_path, nan_mode):
     X = X.copy()
     X.loc[::7, "a"] = np.nan
     path, model = train_save(tmp_path, X, y, f"nan_{nan_mode}", nan_mode=nan_mode)
-    treatment = json.loads(path.read_text())["features_info"]["float_features"][0]["nan_value_treatment"]
+    treatment = json.loads(path.read_text(encoding="utf-8"))["features_info"]["float_features"][0]["nan_value_treatment"]
     assert treatment == {"Min": "AsFalse", "Max": "AsTrue"}[nan_mode]
     assert_margins(path, model, with_unseen(X))
 
@@ -181,6 +181,6 @@ def test_depth_zero_trees(tmp_path):
     X = pd.DataFrame({"k": np.ones(n), "c1": rng.choice(list("abc"), n)})
     y = (rng.random(n) > 0.5).astype(int)
     path, model = train_save(tmp_path, X, y, "depth0", cats=["c1"], iterations=20)
-    trees = json.loads(path.read_text())["oblivious_trees"]
+    trees = json.loads(path.read_text(encoding="utf-8"))["oblivious_trees"]
     assert any(not t.get("splits") for t in trees), "expected a depth-0 tree"
     assert_margins(path, model, with_unseen(X, cat_cols=["c1"]))
