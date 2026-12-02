@@ -49,8 +49,7 @@ struct Batch {
   std::span<const double> weight = {};  // n values; empty = all 1
   std::vector<std::span<const uint32_t>> categorical_codes = {};
   // The CUDA backend: `numeric` points to device memory of the current CUDA
-  // device (the categorical columns, y and weight stay in host memory). Not for a
-  // model whose CTR combinations include a numeric border.
+  // device (the categorical columns, y and weight stay in host memory).
   bool numeric_on_device = false;
 };
 
@@ -275,23 +274,23 @@ class ObliviousTreeEnsemble {
   /// Checks the shapes of batch and of `out` (`out_per_obs` values per observation),
   /// encodes batch in observation blocks and calls kernel(backend, view, codes, n_obs,
   /// scratch, out_block) per block, where out_block holds the block's observations
-  /// of `out`; all scratch memory comes from `workspace`. The encoder is the
-  /// chosen CPU backend's (best_backend() for the CUDA backend). With `pad`, a
-  /// block that does not fill the backend's vector groups is padded (n_obs is then
-  /// larger than the block's observations). Without `numeric`, only the
-  /// categorical split features are encoded (the CUDA backend bins the numeric
-  /// ones on the device).
+  /// of `out`; all scratch memory comes from `workspace`. A CPU backend only.
   template <class T, class Kernel>
-  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace, Kernel kernel,
-                      bool pad = true, bool numeric = true) const;
+  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace,
+                      Kernel kernel) const;
+
+  /// Calls f(begin, end) for ranges that cover [0, n), on up to the ensemble's
+  /// threads, each with at least min_per_thread items (one range for small n).
+  template <class F>
+  void for_each_range(size_t n, size_t min_per_thread, F f) const;
 
   /// Whether the calls run on the CUDA backend (set_backend("cuda")).
   bool on_device() const;
 
   /// predict_margin (T = double, out_per_obs = K) or leaf_index (T = uint8_t,
   /// out_per_obs = n_trees) on the CUDA backend, in chunks of observations: the
-  /// device bins the numeric features and evaluates the trees, the host encodes
-  /// the categorical features.
+  /// host hashes the categorical values, the device encodes the features and
+  /// evaluates the trees.
   template <class T>
   void device_call(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace) const;
 

@@ -125,38 +125,97 @@ struct Encoder {
   const uint8_t* border_count;  // F
 };
 
-/// The codes of n observations on the device: the numeric split features feature-major (numeric[f * n + i]),
-/// written by encode_kernel, and the categorical ones in the CPU encoder's block layout (see Chunk).
+/// The categorical encoder (see scalar::encode_categorical): the one-hot features, the elements of the CTR
+/// projections, the CTR hash tables and each CTR's code per slot.
+struct CategoricalEncoder {
+  uint32_t n_numeric_features, n_numeric, n_categorical, n_onehot, n_tables;
+  const uint32_t* onehot_column;       // G
+  const uint32_t* onehot_value_begin;  // G + 1
+  const int32_t* onehot_values;
+  const uint32_t* proj_elem_begin;  // P + 1
+  const uint8_t* elem_kind;         // 0 = category hash, 1 = float border, 2 = category equals value
+  const uint32_t* elem_column;
+  const float* elem_border;
+  const uint8_t* elem_nan_high;
+  const int32_t* elem_value;
+  const uint32_t* table_projection;  // Q
+  const uint32_t* table_slot_begin;  // Q + 1
+  const uint64_t* table_slot_keys;
+  const uint64_t* table_empty_key;      // Q
+  const uint32_t* table_ctr_begin;      // Q + 1
+  const uint32_t* table_ctrs;           // the CTRs of each table
+  const uint32_t* ctr_slot_code_begin;  // R + 1
+  const uint8_t* ctr_slot_codes;
+};
+
+/// The codes of n observations on the device, feature-major: codes[f * n + i].
 struct Codes {
-  const uint8_t* numeric;
-  const uint8_t* categorical;
+  const uint8_t* codes;
   size_t n;
-  uint32_t n_numeric_features, n_categorical_features;
 };
 
 /// The codes of one observation.
 struct ObsCodes {
-  const uint8_t* numeric;
-  size_t numeric_stride;
-  const uint8_t* categorical;
-  size_t categorical_stride;
-  uint32_t n_numeric_features;
+  const uint8_t* codes;
+  size_t stride;
 
-  __device__ uint8_t operator[](uint32_t f) const {
-    return f < n_numeric_features ? numeric[f * numeric_stride]
-                                  : categorical[(f - n_numeric_features) * categorical_stride];
-  }
+  __device__ uint8_t operator[](uint32_t f) const { return codes[f * stride]; }
 };
 
-__device__ ObsCodes obs_codes(const Codes& c, size_t i) {
-  const size_t b = i / block_size, nb = min(block_size, c.n - b * block_size);
-  const uint8_t* categorical = c.categorical != nullptr
-                                   ? c.categorical + b * block_size * c.n_categorical_features + (i - b * block_size)
-                                   : nullptr;
-  return ObsCodes{c.numeric != nullptr ? c.numeric + i : nullptr, c.n, categorical, nb, c.n_numeric_features};
+__device__ ObsCodes obs_codes(const Codes& c, size_t i) { return ObsCodes{c.codes + i, c.n}; }
+
+/// The one-hot and CTR codes of n observations (codes[f * n + i] for the split features from n_numeric_features
+/// on), from the signed 32-bit hashes of their categories (hashes: n x n_categorical) and, for the CTR elements
+/// with a numeric border, their rows. The integer hashing and the float compares of scalar::encode_categorical,
+/// so the codes are the same: the hash of a projection is acc = M * acc + M^2 * v over its elements, from 0.
+__global__ void encode_categorical_kernel(CategoricalEncoder e, const int32_t* __restrict__ hashes,
+                                          const float* __restrict__ rows, size_t n, uint8_t* __restrict__ codes) {
+  constexpr uint64_t mix = 0x4906BA494954CB65ULL;  // CatBoost's CalcHash multiplier
+  constexpr uint64_t mix2 = mix * mix;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const int32_t* h = hashes + i * e.n_categorical;
+  for (uint32_t g = 0; g < e.n_onehot; ++g) {
+    const int32_t v = h[e.onehot_column[g]];
+    const uint32_t b = e.onehot_value_begin[g], end = e.onehot_value_begin[g + 1];
+    uint32_t code = 0;
+    for (uint32_t j = b; j < end && code == 0; ++j) {
+      if (e.onehot_values[j] == v) code = j - b + 1;
+    }
+    codes[size_t{e.n_numeric_features + g} * n + i] = static_cast<uint8_t>(code);
+  }
+  for (uint32_t q = 0; q < e.n_tables; ++q) {
+    const uint32_t p = e.table_projection[q];
+    uint64_t key = 0;
+    for (uint32_t el = e.proj_elem_begin[p]; el < e.proj_elem_begin[p + 1]; ++el) {
+      const uint32_t col = e.elem_column[el];
+      uint64_t v;
+      if (e.elem_kind[el] == 0) {
+        v = static_cast<uint64_t>(static_cast<int64_t>(h[col]));  // sign-extended
+      } else if (e.elem_kind[el] == 1) {
+        const float x = rows[i * e.n_numeric + col];
+        const float border = e.elem_border[el];
+        v = e.elem_nan_high[el] != 0 ? !(x <= border) : x > border;
+      } else {
+        v = h[col] == e.elem_value[el];
+      }
+      key = mix * key + mix2 * v;
+    }
+    // Linear probing from ctr_slot (kernels.hpp); the table is never full, so a probe ends at the key or a free
+    // slot.
+    const uint64_t* keys = e.table_slot_keys + e.table_slot_begin[q];
+    const uint32_t mask = e.table_slot_begin[q + 1] - e.table_slot_begin[q] - 1;
+    const uint64_t empty = e.table_empty_key[q];
+    uint32_t slot = static_cast<uint32_t>((key * 0x9E3779B97F4A7C15ULL) >> 32) & mask;
+    while (keys[slot] != key && keys[slot] != empty) slot = (slot + 1) & mask;
+    for (uint32_t c = e.table_ctr_begin[q]; c < e.table_ctr_begin[q + 1]; ++c) {
+      const uint32_t r = e.table_ctrs[c];
+      codes[size_t{e.n_numeric_features + e.n_onehot + r} * n + i] = e.ctr_slot_codes[e.ctr_slot_code_begin[r] + slot];
+    }
+  }
 }
 
-/// The numeric codes of n observations from their rows (n x n_numeric, row-major), by the rule of
+/// The numeric codes of n observations (codes[f * n + i]) from their rows (n x n_numeric, row-major), by the rule of
 /// scalar::bin_code: the number of borders b with x > b, found in the feature's search tree of 8 levels; NaN
 /// compares false and walks to 0, then gets border_count if nan_high.
 __global__ void encode_kernel(Encoder e, const float* __restrict__ rows, size_t n, uint8_t* __restrict__ numeric) {
@@ -299,10 +358,11 @@ void transpose(const uint8_t* in, size_t rows, size_t cols, uint8_t* out) {
 
 /// The buffers of the prediction calls of one host thread.
 struct Staging {
-  uint8_t* host = nullptr;  // pinned
-  size_t host_bytes = 0;
+  int32_t* host = nullptr;  // pinned
+  size_t host_count = 0;
   DeviceArray<float> rows;
-  DeviceArray<uint8_t> numeric_codes, categorical_codes, leaf, leaf_rows;
+  DeviceArray<int32_t> hashes;
+  DeviceArray<uint8_t> codes, leaf, leaf_rows;
   DeviceArray<double> bias, margins;
   ~Staging() {
     if (host != nullptr) cudaFreeHost(host);
@@ -329,6 +389,29 @@ class DeviceModel {
     heap_.upload(v.border_heap, size_t{v.n_numeric_features} * 256);
     nan_high_.upload(v.nan_high, v.n_numeric_features);
     border_count_.upload(border_count);
+    n_categorical = v.n_categorical;
+    n_onehot = v.n_onehot;
+    n_tables = v.n_tables;
+    has_numeric_elements = std::find(v.elem_kind, v.elem_kind + v.proj_elem_begin[v.n_projections], uint8_t{1}) !=
+                           v.elem_kind + v.proj_elem_begin[v.n_projections];
+    onehot_column_.upload(v.onehot_column, v.n_onehot);
+    onehot_value_begin_.upload(v.onehot_value_begin, size_t{v.n_onehot} + 1);
+    onehot_values_.upload(v.onehot_values, v.onehot_value_begin[v.n_onehot]);
+    const uint32_t n_elements = v.proj_elem_begin[v.n_projections];
+    proj_elem_begin_.upload(v.proj_elem_begin, size_t{v.n_projections} + 1);
+    elem_kind_.upload(v.elem_kind, n_elements);
+    elem_column_.upload(v.elem_column, n_elements);
+    elem_border_.upload(v.elem_border, n_elements);
+    elem_nan_high_.upload(v.elem_nan_high, n_elements);
+    elem_value_.upload(v.elem_value, n_elements);
+    table_projection_.upload(v.table_projection, v.n_tables);
+    table_slot_begin_.upload(v.table_slot_begin, size_t{v.n_tables} + 1);
+    table_slot_keys_.upload(v.table_slot_keys, v.table_slot_begin[v.n_tables]);
+    table_empty_key_.upload(v.table_empty_key, v.n_tables);
+    table_ctr_begin_.upload(v.table_ctr_begin, size_t{v.n_tables} + 1);
+    table_ctrs_.upload(v.table_ctrs, v.table_ctr_begin[v.n_tables]);
+    ctr_slot_code_begin_.upload(v.ctr_slot_code_begin, size_t{v.n_ctr} + 1);
+    ctr_slot_codes_.upload(v.ctr_slot_codes, v.ctr_slot_code_begin[v.n_ctr]);
     n_trees = v.n_trees;
     n_outputs = v.n_outputs;
     n_features = v.n_features;
@@ -368,10 +451,43 @@ class DeviceModel {
     return Encoder{n_numeric_features, n_numeric, column_.get(), heap_.get(), nan_high_.get(), border_count_.get()};
   }
 
+  CategoricalEncoder categorical_encoder() const {
+    return CategoricalEncoder{n_numeric_features,
+                              n_numeric,
+                              n_categorical,
+                              n_onehot,
+                              n_tables,
+                              onehot_column_.get(),
+                              onehot_value_begin_.get(),
+                              onehot_values_.get(),
+                              proj_elem_begin_.get(),
+                              elem_kind_.get(),
+                              elem_column_.get(),
+                              elem_border_.get(),
+                              elem_nan_high_.get(),
+                              elem_value_.get(),
+                              table_projection_.get(),
+                              table_slot_begin_.get(),
+                              table_slot_keys_.get(),
+                              table_empty_key_.get(),
+                              table_ctr_begin_.get(),
+                              table_ctrs_.get(),
+                              ctr_slot_code_begin_.get(),
+                              ctr_slot_codes_.get()};
+  }
+
   uint32_t n_trees = 0, n_outputs = 0, n_features = 0, n_numeric_features = 0, n_numeric = 0;
+  uint32_t n_categorical = 0, n_onehot = 0, n_tables = 0;
   bool int8 = false;
+  bool has_numeric_elements = false;  // a CTR projection tests a numeric border
 
  private:
+  DeviceArray<uint32_t> onehot_column_, onehot_value_begin_, proj_elem_begin_, elem_column_, table_projection_,
+      table_slot_begin_, table_ctr_begin_, table_ctrs_, ctr_slot_code_begin_;
+  DeviceArray<int32_t> onehot_values_, elem_value_;
+  DeviceArray<uint8_t> elem_kind_, elem_nan_high_, ctr_slot_codes_;
+  DeviceArray<float> elem_border_;
+  DeviceArray<uint64_t> table_slot_keys_, table_empty_key_;
   DeviceArray<uint32_t> column_, split_begin_, feature_, leaf_out_begin_;
   DeviceArray<float> heap_;
   DeviceArray<uint8_t> nan_high_, border_count_, depth_, kind_, arg_, mult_;
@@ -390,14 +506,14 @@ bool available() {
 
 std::shared_ptr<const DeviceModel> upload_model(const OteView& view) { return std::make_shared<DeviceModel>(view); }
 
-uint8_t* host_codes(size_t bytes) {
+int32_t* host_hashes(size_t count) {
   Staging& s = staging();
-  if (bytes > s.host_bytes) {
+  if (count > s.host_count) {
     if (s.host != nullptr) cudaFreeHost(s.host);
     s.host = nullptr;
-    s.host_bytes = 0;
-    check(cudaMallocHost(&s.host, std::max<size_t>(bytes, 1)), "cudaMallocHost");
-    s.host_bytes = bytes;
+    s.host_count = 0;
+    check(cudaMallocHost(&s.host, std::max<size_t>(count, 1) * sizeof(int32_t)), "cudaMallocHost");
+    s.host_count = count;
   }
   return s.host;
 }
@@ -405,27 +521,27 @@ uint8_t* host_codes(size_t bytes) {
 namespace {
 
 /// The codes of a chunk on the device: the numeric ones binned there from the rows (copied there first if they
-/// are in host memory), the categorical ones copied from the host.
+/// are in host memory), the categorical ones from the hashes of the categories (copied from the host).
 Codes device_codes(const DeviceModel& model, Staging& s, const Chunk& chunk) {
   const size_t n = chunk.n;
-  const Encoder encoder = model.encoder();
-  Codes codes{nullptr, nullptr, n, model.n_numeric_features, model.n_features - model.n_numeric_features};
-  if (codes.n_numeric_features > 0) {
-    const float* rows = chunk.rows;
-    if (!chunk.rows_on_device) {
-      s.rows.upload(chunk.rows, n * model.n_numeric);
-      rows = s.rows.get();
-    }
-    s.numeric_codes.resize(n * codes.n_numeric_features);
-    encode_kernel<<<blocks_for(n), threads_per_block>>>(encoder, rows, n, s.numeric_codes.get());
+  s.codes.resize(n * model.n_features);
+  const bool categorical = model.n_features > model.n_numeric_features;
+  const float* rows = chunk.rows;
+  if ((model.n_numeric_features > 0 || model.has_numeric_elements) && !chunk.rows_on_device) {
+    s.rows.upload(chunk.rows, n * model.n_numeric);
+    rows = s.rows.get();
+  }
+  if (model.n_numeric_features > 0) {
+    encode_kernel<<<blocks_for(n), threads_per_block>>>(model.encoder(), rows, n, s.codes.get());
     check_launch("encode_kernel");
-    codes.numeric = s.numeric_codes.get();
   }
-  if (codes.n_categorical_features > 0) {
-    s.categorical_codes.upload(chunk.categorical_codes, n * codes.n_categorical_features);
-    codes.categorical = s.categorical_codes.get();
+  if (categorical) {
+    s.hashes.upload(chunk.categorical_hashes, n * model.n_categorical);
+    encode_categorical_kernel<<<blocks_for(n), threads_per_block>>>(model.categorical_encoder(), s.hashes.get(), rows,
+                                                                    n, s.codes.get());
+    check_launch("encode_categorical_kernel");
   }
-  return codes;
+  return Codes{s.codes.get(), n};
 }
 
 /// The leaf indices of the chunk, tree-major, into s.leaf.

@@ -4,9 +4,9 @@
 // headers. cuda.cu implements it when boxwood is built with BOXWOOD_CUDA=ON;
 // otherwise stub.cpp does, and available() is false.
 //
-// The device bins the numeric features (the border search of the CPU encoder,
-// so the codes are those of every CPU backend) and evaluates the trees; the host
-// encodes the categorical features (their strings are hashed there). Prediction is bit-exact with the CPU backends:
+// The host hashes the categorical values (the strings stay there); the device
+// encodes the features with the integer and float operations of the CPU encoder,
+// so the codes are those of every CPU backend, and evaluates the trees. Prediction is bit-exact with the CPU backends:
 // each margin is the bias plus the leaf values in tree order (int8: plus unit * the exact integer sum of each block of
 // trees), rounded the same way. A fit computes the same quantities as on the CPU, but sums over the observations in
 // another order and with CUDA's exp and log, so its results differ in the last bits; the order is fixed (it depends
@@ -35,22 +35,19 @@ class DeviceModel;
 /// Uploads the trees of `view`.
 std::shared_ptr<const DeviceModel> upload_model(const OteView& view);
 
-/// A pinned host buffer of at least `bytes` bytes for the categorical codes of
-/// a chunk of observations, owned by the calling thread and valid until its next
+/// A pinned host buffer of at least `count` values for the category hashes of a
+/// chunk of observations, owned by the calling thread and valid until its next
 /// call.
-uint8_t* host_codes(size_t bytes);
+int32_t* host_hashes(size_t count);
 
 /// The input of a chunk of n observations: the numeric rows (n x n_numeric
-/// float32, row-major) in host or device memory, and the codes of the
-/// categorical split features (the one-hot and CTR ones) as the CPU encoder
-/// writes them: in blocks of block_size observations, block b at
-/// b * block_size * n_categorical_features, each block feature-major with its
-/// own number of observations (the last one may be shorter); null without
-/// categorical split features.
+/// float32, row-major) in host or device memory, and the signed 32-bit hashes of
+/// the categorical values (n x n_categorical, row-major, host memory; null
+/// without categorical features). The device encodes both.
 struct Chunk {
   const float* rows = nullptr;
   bool rows_on_device = false;
-  const uint8_t* categorical_codes = nullptr;
+  const int32_t* categorical_hashes = nullptr;
   size_t n = 0;
 };
 

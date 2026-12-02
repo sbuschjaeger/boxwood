@@ -1,9 +1,10 @@
 # Run on a GPU
 
-boxwood has a CUDA backend. With `set_backend("cuda")` the GPU bins the numeric features and evaluates the trees of
-`predict`, `predict_margin` and `leaf_index`, and runs the passes over the observations of `fit`, `prune` and
-`update`. The CPU encodes the categorical features (it hashes their strings), with as many threads as
-`set_threads` gives it; a model without categorical features needs no CPU work besides the copies.
+boxwood has a CUDA backend. With `set_backend("cuda")` the GPU encodes the features (numeric borders, one-hot
+values, CTR tables) and evaluates the trees of `predict`, `predict_margin` and `leaf_index`, and runs the passes
+over the observations of `fit`, `prune` and `update`. The CPU only turns the categorical values into their 32-bit
+hashes, with as many threads as `set_threads` gives it; a model without categorical features needs no CPU work
+besides the copies.
 
 ## Build with CUDA
 
@@ -94,6 +95,11 @@ A model of 1,000 trees of depth 6 on 20 numeric features, on an RTX 4090 and an 
 Below a few thousand observations the CPU is faster: a GPU call has a fixed cost, and one GPU thread walks all
 trees of an observation.
 
+With categorical features the GPU looks up the CTR tables too. A model of 1,000 trees on 10 numeric and 4
+categorical features (CTR combinations included) took 34 ms for 1,000,000 observations on the GPU, with one or
+eight CPU threads, and 225 ms on 8 CPU threads. From a DataFrame, Python first converts the string columns to
+categories, which took 108 ms here.
+
 A fit runs every TreeNewton sweep on the GPU and waits for it once per sweep. Ten sweeps over 300 trees of depth
 6 (the CPU fit runs on one core):
 
@@ -123,7 +129,7 @@ See [Numerics and int8 leaves](../explanations/numerics.md) for the CPU's rules.
 ## What to know
 
 - **Input:** the same arrays and DataFrames as for the CPU, or (numeric models) arrays in GPU memory. The numeric
-  rows go to the GPU as float32; the categorical features as one byte per categorical split feature and observation.
+  rows go to the GPU as float32, the categorical values as their 32-bit hashes.
 - **Memory:** a prediction works through the batch in chunks of up to 2^20 observations and about 64 MB. A fit keeps on the GPU the
   leaf index of every observation in every tree (one byte each) and six float64 values per observation and output.
 - **Threads:** each host thread has its own CUDA stream, so fits on several threads (`n_jobs` of `fit`) run side by
