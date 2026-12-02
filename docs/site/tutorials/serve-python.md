@@ -80,7 +80,10 @@ microsecond (see [Use boxwood from C++](../how-to/cpp.md)).
 A C-contiguous `float32` numpy array of a numeric-only model goes to the C++ core without a copy. Other inputs
 (float64, a DataFrame, a column subset) are converted first, which costs time proportional to the input.
 Categorical columns are passed as strings. From 256 observations on, boxwood converts each distinct value once
-per call.
+per call: it finds the distinct values of a column with `pandas.factorize`, about 20 ms per column of a million
+strings. A column of pandas' `category` dtype is already encoded that way, so its codes go to the core without a
+pass over the values: on 1,000,000 observations with 4 categorical columns the conversion took 14 ms instead of
+89 ms. If the data is categorical anyway, keep it as `category` columns.
 
 ## 5. Backends and threads
 

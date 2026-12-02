@@ -52,13 +52,23 @@ def _category_codes(values) -> "tuple[np.ndarray, list[str]]":
         ``strings``, the distinct category strings. Each distinct value is
         converted (and hashed by the core) once.
     """
+    if isinstance(getattr(values, "dtype", None), pd.CategoricalDtype):
+        # A pandas categorical column is dictionary-encoded already: its codes and categories, without a pass over
+        # the values. Its categories are distinct values, so they give distinct strings (see the mixed case below).
+        categorical = values.array if isinstance(values, pd.Series) else values
+        codes = np.asarray(categorical.codes, dtype=np.int64)  # missing values have the code -1
+        strings = category_strings(categorical.categories) + ["nan"]
+        codes[codes < 0] = len(categorical.categories)
+        return codes.astype(np.uint32), strings
     arr = np.asarray(values, dtype=object)
-    if pd.api.types.infer_dtype(arr, skipna=True).startswith("mixed"):
-        # Values of different types can be equal (1 == True, 3 == 3.0) but
-        # give different strings, so the strings are encoded instead.
+    codes, uniques = pd.factorize(arr)  # missing values get the code -1
+    # Values of different types can be equal (1 == True, 3 == 3.0), so factorize merges them, but they give
+    # different strings: then the strings are encoded instead. Only values of different types can merge, so if the
+    # distinct values are all strings, the values need no second look.
+    if (pd.api.types.infer_dtype(uniques, skipna=True) != "string"
+            and pd.api.types.infer_dtype(arr, skipna=True).startswith("mixed")):
         codes, uniques = pd.factorize(np.asarray(category_strings(arr)))
         return codes.astype(np.uint32), uniques.tolist()
-    codes, uniques = pd.factorize(arr)  # missing values get the code -1
     strings = category_strings(uniques) + ["nan"]
     codes[codes < 0] = len(uniques)
     return codes.astype(np.uint32), strings

@@ -326,6 +326,26 @@ def test_categorical_input_forms(tmp_path):
     assert_close(got, exp)
 
 
+def test_category_dtype_columns(tmp_path):
+    """Columns of pandas' category dtype (string and integer categories, unused categories, missing values) give the
+    margins of the same values as plain columns, also in small batches."""
+    X, y = make_data(n=1000)
+    X = X[["c1", "a", "c3"]].copy()
+    _, model = train_save(tmp_path, X, y, "catdtype", cats=["c1", "c3"])
+    ote = bw.ObliviousTreeEnsemble.from_catboost(model)
+    Xt = with_unseen(X, cat_cols=["c1", "c3"])
+    Xt.loc[3, "c1"] = None
+    want = ote.predict_margin(Xt)
+    as_category = Xt.astype({"c1": "category"})
+    as_category["c3"] = pd.Categorical(Xt["c3"], categories=sorted(set(Xt["c3"])) + ["never used"])
+    np.testing.assert_array_equal(ote.predict_margin(as_category), want)
+    np.testing.assert_array_equal(ote.predict_margin(as_category.iloc[:10]), want[:10])
+    ints = X[["c3", "a"]].astype({"c3": int})
+    _, int_model = train_save(tmp_path, ints, y, "catdtype_int", cats=["c3"])
+    int_ote = bw.ObliviousTreeEnsemble.from_catboost(int_model)
+    np.testing.assert_array_equal(int_ote.predict_margin(ints.astype({"c3": "category"})), int_ote.predict_margin(ints))
+
+
 def test_integer_categories(tmp_path):
     """CatBoost trained on an int column given as cat_feature; boxwood gets the ints too."""
     X, y = make_data(n=1000)

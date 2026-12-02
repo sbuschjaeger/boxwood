@@ -97,8 +97,9 @@ trees of an observation.
 
 With categorical features the GPU looks up the CTR tables too. A model of 1,000 trees on 10 numeric and 4
 categorical features (CTR combinations included) took 34 ms for 1,000,000 observations on the GPU, with one or
-eight CPU threads, and 225 ms on 8 CPU threads. From a DataFrame, Python first converts the string columns to
-categories, which took 108 ms here.
+eight CPU threads, and 225 ms on 8 CPU threads. From a DataFrame, Python first finds the distinct values of the
+string columns, which took 89 ms here; with columns of pandas' `category` dtype it took 14 ms (see
+[Serve a model from Python](../tutorials/serve-python.md#4-speed)).
 
 A fit runs every TreeNewton sweep on the GPU and waits for it once per sweep. Ten sweeps over 300 trees of depth
 6 (the CPU fit runs on one core):
