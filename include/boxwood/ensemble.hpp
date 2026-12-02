@@ -48,6 +48,10 @@ struct Batch {
   std::span<const double> y = {};       // n values; Multiclass: n x K probabilities, row-major
   std::span<const double> weight = {};  // n values; empty = all 1
   std::vector<std::span<const uint32_t>> categorical_codes = {};
+  // The CUDA backend: `numeric` points to device memory of the current CUDA
+  // device (the categorical columns, y and weight stay in host memory). Not for a
+  // model whose CTR combinations include a numeric border.
+  bool numeric_on_device = false;
 };
 
 /// The names of the backends available here: the CPU backends fastest first
@@ -274,17 +278,20 @@ class ObliviousTreeEnsemble {
   /// of `out`; all scratch memory comes from `workspace`. The encoder is the
   /// chosen CPU backend's (best_backend() for the CUDA backend). With `pad`, a
   /// block that does not fill the backend's vector groups is padded (n_obs is then
-  /// larger than the block's observations).
+  /// larger than the block's observations). Without `numeric`, only the
+  /// categorical split features are encoded (the CUDA backend bins the numeric
+  /// ones on the device).
   template <class T, class Kernel>
   void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace, Kernel kernel,
-                      bool pad = true) const;
+                      bool pad = true, bool numeric = true) const;
 
   /// Whether the calls run on the CUDA backend (set_backend("cuda")).
   bool on_device() const;
 
   /// predict_margin (T = double, out_per_obs = K) or leaf_index (T = uint8_t,
-  /// out_per_obs = n_trees) on the CUDA backend: the host encodes chunks of
-  /// observations, the device evaluates the trees.
+  /// out_per_obs = n_trees) on the CUDA backend, in chunks of observations: the
+  /// device bins the numeric features and evaluates the trees, the host encodes
+  /// the categorical features.
   template <class T>
   void device_call(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace) const;
 

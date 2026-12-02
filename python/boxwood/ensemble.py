@@ -83,6 +83,11 @@ def _identity_codes(block: np.ndarray) -> "list[tuple[np.ndarray, list[str]]]":
     return [(codes, column) for column in category_strings(block.T)]  # a 2-D input gives one list per column
 
 
+def _on_device(X) -> bool:
+    """Whether ``X`` is an array in CUDA device memory (a CuPy array, a PyTorch tensor on the GPU)."""
+    return not isinstance(X, (np.ndarray, pd.DataFrame)) and hasattr(X, "__cuda_array_interface__")
+
+
 def categorical_columns(X: pd.DataFrame) -> list:
     """The columns of a frame that CatBoost and boxwood treat as categorical.
 
@@ -206,11 +211,13 @@ class ObliviousTreeEnsemble:
             ValueError: If ``X`` is not two-dimensional or its column count
                 differs from ``n_numeric + n_categorical``.
         """
+        num_idx, cat_idx = self._num_idx, self._cat_idx
+        if _on_device(X):
+            return self._device_X(X), []
         if not isinstance(X, pd.DataFrame):
             X = np.asarray(X)
             if X.ndim != 2:
                 raise ValueError(f"X must be 2-D, got {X.ndim} dimension(s)")
-        num_idx, cat_idx = self._num_idx, self._cat_idx
         n_cols = len(num_idx) + len(cat_idx)
         if X.shape[1] != n_cols:
             raise ValueError(f"X has {X.shape[1]} columns, the model has {n_cols}")
@@ -230,6 +237,27 @@ class ObliviousTreeEnsemble:
         else:
             cats = [_category_codes(columns(c)) for c in cat_idx]
         return np.ascontiguousarray(numeric, dtype=np.float32), cats
+
+    def _device_X(self, X):
+        """``X`` in CUDA device memory (a CuPy array or a PyTorch tensor) as the core takes it: float32, C-contiguous,
+        with the model's numeric columns. The model must have no categorical features.
+
+        Raises:
+            ValueError: If the model has categorical features, or ``X`` is not 2-D, has the wrong number of columns or
+                is not float32.
+        """
+        if self._cat_idx:
+            raise ValueError("a model with categorical features needs X in host memory (a DataFrame or numpy array)")
+        if len(X.shape) != 2:
+            raise ValueError(f"X must be 2-D, got {len(X.shape)} dimension(s)")
+        if X.shape[1] != len(self._num_idx):
+            raise ValueError(f"X has {X.shape[1]} columns, the model has {len(self._num_idx)}")
+        if not str(X.dtype).endswith("float32"):
+            raise ValueError(f"X in device memory must be float32, got {X.dtype}")
+        if list(self._num_idx) != list(range(len(self._num_idx))):
+            X = X[:, list(self._num_idx)]
+        is_contiguous = X.is_contiguous() if hasattr(X, "is_contiguous") else X.flags.c_contiguous
+        return X if is_contiguous else X.copy() if hasattr(X, "flags") else X.contiguous()
 
     def predict(self, X) -> np.ndarray:
         """Predict the task output of every observation of ``X``.

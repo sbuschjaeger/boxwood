@@ -17,8 +17,8 @@ struct DeviceFit::Impl {};
 bool available() { return false; }
 std::shared_ptr<const DeviceModel> upload_model(const OteView&) { no_cuda(); }
 uint8_t* host_codes(size_t) { no_cuda(); }
-void accumulate(const DeviceModel&, const uint8_t*, size_t, const double*, double*) { no_cuda(); }
-void leaf_index(const DeviceModel&, const uint8_t*, size_t, uint8_t*) { no_cuda(); }
+void accumulate(const DeviceModel&, const Chunk&, const double*, double*) { no_cuda(); }
+void leaf_index(const DeviceModel&, const Chunk&, uint8_t*) { no_cuda(); }
 
 DeviceFit::DeviceFit(Task, uint32_t, uint32_t, const uint32_t*, size_t, const uint8_t*, const double*, const double*,
                      size_t, const uint8_t*, const double*, const double*) {

@@ -245,8 +245,9 @@ OteView ObliviousTreeEnsemble::kernel_view() const {
 
 template <class T, class Kernel>
 void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs,
-                                           Workspace& workspace, Kernel kernel, bool pad) const {
+                                           Workspace& workspace, Kernel kernel, bool pad, bool numeric) const {
   BW_CHECK(batch.numeric.size() == batch.n * n_numeric_, "batch.numeric size does not match n * n_numeric");
+  BW_CHECK(!numeric || !batch.numeric_on_device, "numeric data in device memory needs set_backend(\"cuda\")");
   WorkspaceBuffers& buffers = *workspace.buffers_;
   const bool dict = dictionary_hashes(batch, n_categorical_, buffers.dict_hash);
   BW_CHECK(out.size() == batch.n * out_per_obs, "output size does not match the number of observations");
@@ -286,7 +287,12 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out,
                                                 : static_cast<int32_t>(cat_hash(batch.categorical[c][i0 + i]));
         }
       }
-      backend.encode(view, block_rows, hashes, n_obs, scratch, thread_buffers.codes.data());
+      if (numeric) {
+        backend.encode(view, block_rows, hashes, n_obs, scratch, thread_buffers.codes.data());
+      } else {
+        scalar::encode_categorical(view, block_rows, hashes, n_obs, scalar::ctr_lookup, scratch,
+                                   thread_buffers.codes.data());
+      }
       kernel(backend, view, thread_buffers.codes.data(), n_obs, scratch, n_obs != n_real ? out_pad : out_b);
       if (n_obs != n_real) std::copy(out_pad, out_pad + n_real * out_per_obs, out_b);
     }
@@ -333,24 +339,38 @@ void ObliviousTreeEnsemble::device_call(const Batch& batch, std::span<T> out, si
       BW_CHECK(col.size() == batch.n, "a categorical code column does not have n codes");
   }
   BW_CHECK(out.size() == batch.n * out_per_obs, "output size does not match the number of observations");
+  // The categorical encoding reads the numeric rows for the CTR combinations with a numeric border.
+  BW_CHECK(!batch.numeric_on_device || std::find(elem_kind_.begin(), elem_kind_.end(), uint8_t{1}) == elem_kind_.end(),
+           "this model's CTR combinations read numeric features on the host: pass the numeric data in host memory");
   const OteView view = kernel_view();
   const cuda::DeviceModel& model = tables_->device_model(view);
-  const size_t F = view.n_features, chunk = device_chunk(F);
-  for (size_t c0 = 0; c0 < batch.n; c0 += chunk) {
-    const size_t n = std::min(chunk, batch.n - c0);
-    uint8_t* codes = cuda::host_codes(n * F);
-    Batch& chunk = workspace.buffers_->chunk;
-    slice(batch, c0, n, n_numeric_, chunk);
-    // The codes of each block, unpadded, at the block's place in the chunk: the layout the device reads.
-    for_each_block(
-        chunk, std::span<uint8_t>(codes, n * F), F, workspace,
-        [F](const Backend&, const OteView&, const uint8_t* block_codes, size_t n_obs, const BlockScratch&,
-            uint8_t* out_block) { std::copy(block_codes, block_codes + n_obs * F, out_block); },
-        false);
+  // The device bins the numeric features; the host encodes the categorical ones.
+  const size_t n_categorical_features = view.n_features - view.n_numeric_features;
+  const size_t chunk_size = device_chunk(n_numeric_ * sizeof(float) + view.n_features);
+  for (size_t c0 = 0; c0 < batch.n; c0 += chunk_size) {
+    const size_t n = std::min(chunk_size, batch.n - c0);
+    cuda::Chunk chunk{batch.numeric.data() + c0 * n_numeric_, batch.numeric_on_device, nullptr, n};
+    if (n_categorical_features > 0) {
+      uint8_t* codes = cuda::host_codes(n * n_categorical_features);
+      Batch& part = workspace.buffers_->chunk;
+      slice(batch, c0, n, n_numeric_, part);
+      // The categorical codes of each block, unpadded, at the block's place in the chunk: the layout the device
+      // reads.
+      const size_t skip = view.n_numeric_features;
+      for_each_block(
+          part, std::span<uint8_t>(codes, n * n_categorical_features), n_categorical_features, workspace,
+          [skip, n_categorical_features](const Backend&, const OteView&, const uint8_t* block_codes, size_t n_obs,
+                                         const BlockScratch&, uint8_t* out_block) {
+            const uint8_t* first = block_codes + skip * n_obs;
+            std::copy(first, first + n_categorical_features * n_obs, out_block);
+          },
+          false, false);
+      chunk.categorical_codes = codes;
+    }
     if constexpr (std::is_same_v<T, double>) {
-      cuda::accumulate(model, codes, n, bias_.data(), out.data() + c0 * out_per_obs);
+      cuda::accumulate(model, chunk, bias_.data(), out.data() + c0 * out_per_obs);
     } else {
-      cuda::leaf_index(model, codes, n, out.data() + c0 * out_per_obs);
+      cuda::leaf_index(model, chunk, out.data() + c0 * out_per_obs);
     }
   }
 }

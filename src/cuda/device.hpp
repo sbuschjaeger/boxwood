@@ -4,15 +4,13 @@
 // headers. cuda.cu implements it when boxwood is built with BOXWOOD_CUDA=ON;
 // otherwise stub.cpp does, and available() is false.
 //
-// The host encodes the observations (the CPU encoder of the best CPU backend,
-// so the codes are those of every other backend); the device evaluates the
-// trees. Prediction is bit-exact with the CPU backends: each margin is the bias
-// plus the leaf values in tree order (int8: plus unit * the exact integer sum of
-// each block of trees), rounded the same way. A fit computes the same quantities
-// as on the CPU, but sums over the observations in another order and with
-// CUDA's exp and log, so its results differ in the last bits; the order is fixed
-// (it depends only on the number of observations), so a fit gives the same
-// bits on every run.
+// The device bins the numeric features (the border search of the CPU encoder,
+// so the codes are those of every CPU backend) and evaluates the trees; the host
+// encodes the categorical features (their strings are hashed there). Prediction is bit-exact with the CPU backends:
+// each margin is the bias plus the leaf values in tree order (int8: plus unit * the exact integer sum of each block of
+// trees), rounded the same way. A fit computes the same quantities as on the CPU, but sums over the observations in
+// another order and with CUDA's exp and log, so its results differ in the last bits; the order is fixed (it depends
+// only on the number of observations), so a fit gives the same bits on every run.
 
 #include <cstddef>
 #include <cstdint>
@@ -29,27 +27,38 @@ namespace cuda {
 /// Whether boxwood was built with the CUDA backend and this machine has a CUDA device.
 bool available();
 
-/// The trees of an ensemble on the device: every split's feature, kind and
-/// arg, the depths and the leaf tables. Made once per KernelTables.
+/// The numeric encoder and the trees of an ensemble on the device: the border
+/// search trees, every split's feature, kind and arg, the depths and the leaf
+/// tables. Made once per KernelTables.
 class DeviceModel;
 
 /// Uploads the trees of `view`.
 std::shared_ptr<const DeviceModel> upload_model(const OteView& view);
 
-/// A pinned host buffer of at least `bytes` bytes for the codes of a chunk of
-/// observations, owned by the calling thread and valid until its next call.
+/// A pinned host buffer of at least `bytes` bytes for the categorical codes of
+/// a chunk of observations, owned by the calling thread and valid until its next
+/// call.
 uint8_t* host_codes(size_t bytes);
 
-// The codes of n observations as the CPU encoder writes them: in blocks of
-// block_size observations, block b at b * block_size * n_features, each block
-// feature-major with its own number of observations (the last one may be
-// shorter).
+/// The input of a chunk of n observations: the numeric rows (n x n_numeric
+/// float32, row-major) in host or device memory, and the codes of the
+/// categorical split features (the one-hot and CTR ones) as the CPU encoder
+/// writes them: in blocks of block_size observations, block b at
+/// b * block_size * n_categorical_features, each block feature-major with its
+/// own number of observations (the last one may be shorter); null without
+/// categorical split features.
+struct Chunk {
+  const float* rows = nullptr;
+  bool rows_on_device = false;
+  const uint8_t* categorical_codes = nullptr;
+  size_t n = 0;
+};
 
 /// margins (n x K, row-major) = bias + the leaf values of every tree.
-void accumulate(const DeviceModel& model, const uint8_t* codes, size_t n, const double* bias, double* margins);
+void accumulate(const DeviceModel& model, const Chunk& chunk, const double* bias, double* margins);
 
 /// The leaf index of every observation in every tree, n x n_trees, row-major.
-void leaf_index(const DeviceModel& model, const uint8_t* codes, size_t n, uint8_t* out);
+void leaf_index(const DeviceModel& model, const Chunk& chunk, uint8_t* out);
 
 /// The observations of a fit on the device and the passes over them that the
 /// optimizers need. All values are float64 in fit units, laid out as in

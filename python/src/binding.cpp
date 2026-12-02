@@ -29,8 +29,9 @@ using namespace boxwood;
 
 namespace {
 
-/// The input matrix: n observations of n_numeric float32 features, C-contiguous.
-using Input = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+/// The input matrix: n observations of n_numeric float32 features, C-contiguous, in host memory or (for the CUDA
+/// backend) in CUDA device memory.
+using Input = nb::ndarray<const float, nb::ndim<2>, nb::c_contig>;
 
 /// Puts `v` into a 2-D numpy array that owns the buffer: a capsule deletes the
 /// heap copy of the vector once the array and all its views are gone.
@@ -79,8 +80,13 @@ CatSpans make_cat_spans(const CatColumns& cat) {
 /// The Batch of numeric observations `x` and the categorical columns `cat`.
 Batch make_batch(const Input& x, const CatSpans& cat) {
   const size_t n = x.shape(0);
+  const bool on_device = x.device_type() == nb::device::cuda::value;
+  if (!on_device && x.device_type() != nb::device::cpu::value) {
+    throw nb::value_error("X must be in host memory or in CUDA device memory");
+  }
   Batch b{std::span<const float>(x.data(), n * x.shape(1)), n, cat.spans};
   b.categorical_codes = cat.codes;
+  b.numeric_on_device = on_device;
   return b;
 }
 

@@ -6,6 +6,7 @@ device chunk and the fits; they are skipped without a CUDA device (or a build wi
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -102,3 +103,38 @@ def test_ensembles_on_threads_predict_the_same():
     with ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda _: ens.predict_margin(X), range(8)):
             np.testing.assert_array_equal(got, want)
+
+
+def test_device_input():
+    """A CuPy array in device memory: the same bits as host input, for predictions, leaf indices and a fit."""
+    cp = pytest.importorskip("cupy")
+    rng = np.random.default_rng(5)
+    X = rng.normal(size=(20_000, 6)).astype(np.float32)
+    X[::7, 2] = np.nan
+    y = X[:, 0] + X[:, 1] ** 2
+    cb = CatBoostRegressor(iterations=30, depth=6, verbose=0, random_seed=0, thread_count=1).fit(X[:3000], y[:3000])
+    ens = bw.ObliviousTreeEnsemble.from_catboost(cb)
+    margin, leaves = ens.predict_margin(X), ens.leaf_index(X)
+    with pytest.raises(ValueError, match="needs set_backend"):
+        ens.predict_margin(cp.asarray(X))
+    ens.set_backend("cuda")
+    np.testing.assert_array_equal(ens.predict_margin(cp.asarray(X)), margin)
+    np.testing.assert_array_equal(ens.predict_margin(cp.asfortranarray(cp.asarray(X))), margin)
+    np.testing.assert_array_equal(ens.leaf_index(cp.asarray(X)), leaves)
+    with pytest.raises(ValueError, match="float32"):
+        ens.predict_margin(cp.asarray(X, dtype=cp.float64))
+    fits = []
+    for data in (X[3000:], cp.asarray(X[3000:])):
+        fit = bw.ObliviousTreeEnsemble.from_catboost(cb)
+        fit.set_backend("cuda")
+        fits.append(fit.fit(data, y[3000:], strategy="fixed", lam=1.0).to_bytes())
+    assert fits[0] == fits[1]
+
+
+def test_device_input_needs_a_numeric_model():
+    cp = pytest.importorskip("cupy")
+    model = Path(__file__).resolve().parent.parent / "examples" / "models" / "binary" / "model.json"
+    ens = bw.ObliviousTreeEnsemble.from_catboost_json(model.read_text(encoding="utf-8"))
+    ens.set_backend("cuda")
+    with pytest.raises(ValueError, match="categorical"):
+        ens.predict_margin(cp.zeros((10, 8), dtype=cp.float32))

@@ -114,19 +114,77 @@ struct Trees {
   const double* unit;              // Int8: one per block of int8_tree_block trees
 };
 
-/// The leaf index of every observation in every tree, tree-major (leaf[t * n + i]), from the codes in the CPU
-/// encoder's block layout.
-__global__ void leaf_kernel(Trees m, const uint8_t* __restrict__ codes, size_t n, uint8_t* __restrict__ leaf) {
+/// The numeric encoder: each numeric split feature's input column and border search tree (see
+/// scalar::bin_code).
+struct Encoder {
+  uint32_t n_numeric_features, n_numeric;
+  const uint32_t* column;       // F
+  const float* heap;            // F * 256
+  const uint8_t* nan_high;      // F
+  const uint8_t* border_count;  // F
+};
+
+/// The codes of n observations on the device: the numeric split features feature-major (numeric[f * n + i]),
+/// written by encode_kernel, and the categorical ones in the CPU encoder's block layout (see Chunk).
+struct Codes {
+  const uint8_t* numeric;
+  const uint8_t* categorical;
+  size_t n;
+  uint32_t n_numeric_features, n_categorical_features;
+};
+
+/// The codes of one observation.
+struct ObsCodes {
+  const uint8_t* numeric;
+  size_t numeric_stride;
+  const uint8_t* categorical;
+  size_t categorical_stride;
+  uint32_t n_numeric_features;
+
+  __device__ uint8_t operator[](uint32_t f) const {
+    return f < n_numeric_features ? numeric[f * numeric_stride]
+                                  : categorical[(f - n_numeric_features) * categorical_stride];
+  }
+};
+
+__device__ ObsCodes obs_codes(const Codes& c, size_t i) {
+  const size_t b = i / block_size, nb = min(block_size, c.n - b * block_size);
+  const uint8_t* categorical = c.categorical != nullptr
+                                   ? c.categorical + b * block_size * c.n_categorical_features + (i - b * block_size)
+                                   : nullptr;
+  return ObsCodes{c.numeric != nullptr ? c.numeric + i : nullptr, c.n, categorical, nb, c.n_numeric_features};
+}
+
+/// The numeric codes of n observations from their rows (n x n_numeric, row-major), by the rule of
+/// scalar::bin_code: the number of borders b with x > b, found in the feature's search tree of 8 levels; NaN
+/// compares false and walks to 0, then gets border_count if nan_high.
+__global__ void encode_kernel(Encoder e, const float* __restrict__ rows, size_t n, uint8_t* __restrict__ numeric) {
   const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
   if (i >= n) return;
-  const size_t b = i / block_size, nb = min(block_size, n - b * block_size);
-  const uint8_t* c = codes + b * block_size * m.n_features + (i - b * block_size);
+  const float* x = rows + i * e.n_numeric;
+  for (uint32_t f = 0; f < e.n_numeric_features; ++f) {
+    const float v = x[e.column[f]];
+    const float* t = e.heap + size_t{f} * 256;
+    uint32_t h = 0;
+    for (int l = 0; l < 8; ++l) h = 2 * h + 1 + (v > t[h] ? 1u : 0u);
+    uint32_t code = h - 255;
+    if (isnan(v) && e.nan_high[f] != 0) code = e.border_count[f];
+    numeric[size_t{f} * n + i] = static_cast<uint8_t>(code);
+  }
+}
+
+/// The leaf index of every observation in every tree, tree-major (leaf[t * n + i]).
+__global__ void leaf_kernel(Trees m, Codes codes, uint8_t* __restrict__ leaf) {
+  const size_t n = codes.n;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const ObsCodes c = obs_codes(codes, i);
   for (uint32_t t = 0; t < m.n_trees; ++t) {
     uint32_t idx = 0;
     const uint32_t s0 = m.split_begin[t];
     for (uint32_t l = 0; l < m.depth[t]; ++l) {
       const uint32_t s = s0 + l;
-      const uint8_t v = c[size_t{m.feature[s]} * nb];
+      const uint8_t v = c[m.feature[s]];
       const bool bit = m.kind[s] != 0 ? v == m.arg[s] : v > m.arg[s];
       idx |= uint32_t{bit} << l;
     }
@@ -165,12 +223,10 @@ __global__ void accumulate_kernel(Trees m, const uint8_t* __restrict__ leaf, siz
 /// The margins of at most max_outputs outputs straight from the codes, by the rule of accumulate_kernel, with the
 /// sums in registers: no leaf indices go through memory.
 template <uint32_t max_outputs>
-__global__ void predict_kernel(Trees m, const uint8_t* __restrict__ codes, size_t n, const double* __restrict__ bias,
-                               double* __restrict__ margins) {
+__global__ void predict_kernel(Trees m, Codes codes, const double* __restrict__ bias, double* __restrict__ margins) {
   const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
-  if (i >= n) return;
-  const size_t b = i / block_size, nb = min(block_size, n - b * block_size);
-  const uint8_t* c = codes + b * block_size * m.n_features + (i - b * block_size);
+  if (i >= codes.n) return;
+  const ObsCodes c = obs_codes(codes, i);
   const uint32_t K = m.n_outputs;
   double sum[max_outputs];
   int32_t block[max_outputs];
@@ -184,7 +240,7 @@ __global__ void predict_kernel(Trees m, const uint8_t* __restrict__ codes, size_
     const uint32_t s0 = m.split_begin[t];
     for (uint32_t l = 0; l < m.depth[t]; ++l) {
       const uint32_t s = s0 + l;
-      const uint8_t v = c[size_t{m.feature[s]} * nb];
+      const uint8_t v = c[m.feature[s]];
       const bool bit = m.kind[s] != 0 ? v == m.arg[s] : v > m.arg[s];
       idx |= uint32_t{bit} << l;
     }
@@ -244,7 +300,8 @@ void transpose(const uint8_t* in, size_t rows, size_t cols, uint8_t* out) {
 struct Staging {
   uint8_t* host = nullptr;  // pinned
   size_t host_bytes = 0;
-  DeviceArray<uint8_t> codes, leaf, leaf_rows;
+  DeviceArray<float> rows;
+  DeviceArray<uint8_t> numeric_codes, categorical_codes, leaf, leaf_rows;
   DeviceArray<double> bias, margins;
   ~Staging() {
     if (host != nullptr) cudaFreeHost(host);
@@ -261,6 +318,16 @@ Staging& staging() {
 class DeviceModel {
  public:
   explicit DeviceModel(const OteView& v) {
+    n_numeric_features = v.n_numeric_features;
+    n_numeric = v.n_numeric;
+    std::vector<uint8_t> border_count(v.n_numeric_features);
+    for (uint32_t f = 0; f < v.n_numeric_features; ++f) {
+      border_count[f] = static_cast<uint8_t>(v.border_begin[f + 1] - v.border_begin[f]);
+    }
+    column_.upload(v.numeric_column, v.n_numeric_features);
+    heap_.upload(v.border_heap, size_t{v.n_numeric_features} * 256);
+    nan_high_.upload(v.nan_high, v.n_numeric_features);
+    border_count_.upload(border_count);
     n_trees = v.n_trees;
     n_outputs = v.n_outputs;
     n_features = v.n_features;
@@ -296,12 +363,17 @@ class DeviceModel {
                  mult_.get(),    unit_.get()};
   }
 
-  uint32_t n_trees = 0, n_outputs = 0, n_features = 0;
+  Encoder encoder() const {
+    return Encoder{n_numeric_features, n_numeric, column_.get(), heap_.get(), nan_high_.get(), border_count_.get()};
+  }
+
+  uint32_t n_trees = 0, n_outputs = 0, n_features = 0, n_numeric_features = 0, n_numeric = 0;
   bool int8 = false;
 
  private:
-  DeviceArray<uint32_t> split_begin_, feature_, leaf_out_begin_;
-  DeviceArray<uint8_t> depth_, kind_, arg_, mult_;
+  DeviceArray<uint32_t> column_, split_begin_, feature_, leaf_out_begin_;
+  DeviceArray<float> heap_;
+  DeviceArray<uint8_t> nan_high_, border_count_, depth_, kind_, arg_, mult_;
   DeviceArray<float> leaves_;
   DeviceArray<int8_t> leaves_q_;
   DeviceArray<double> unit_;
@@ -331,48 +403,70 @@ uint8_t* host_codes(size_t bytes) {
 
 namespace {
 
-/// The leaf indices of n observations, tree-major, into s.leaf.
-void device_leaves(const DeviceModel& model, Staging& s, const uint8_t* codes, size_t n) {
-  s.codes.upload(codes, n * model.n_features);
-  s.leaf.resize(n * model.n_trees);
-  leaf_kernel<<<blocks_for(n), threads_per_block>>>(model.trees(), s.codes.get(), n, s.leaf.get());
+/// The codes of a chunk on the device: the numeric ones binned there from the rows (copied there first if they
+/// are in host memory), the categorical ones copied from the host.
+Codes device_codes(const DeviceModel& model, Staging& s, const Chunk& chunk) {
+  const size_t n = chunk.n;
+  const Encoder encoder = model.encoder();
+  Codes codes{nullptr, nullptr, n, model.n_numeric_features, model.n_features - model.n_numeric_features};
+  if (codes.n_numeric_features > 0) {
+    const float* rows = chunk.rows;
+    if (!chunk.rows_on_device) {
+      s.rows.upload(chunk.rows, n * model.n_numeric);
+      rows = s.rows.get();
+    }
+    s.numeric_codes.resize(n * codes.n_numeric_features);
+    encode_kernel<<<blocks_for(n), threads_per_block>>>(encoder, rows, n, s.numeric_codes.get());
+    check_launch("encode_kernel");
+    codes.numeric = s.numeric_codes.get();
+  }
+  if (codes.n_categorical_features > 0) {
+    s.categorical_codes.upload(chunk.categorical_codes, n * codes.n_categorical_features);
+    codes.categorical = s.categorical_codes.get();
+  }
+  return codes;
+}
+
+/// The leaf indices of the chunk, tree-major, into s.leaf.
+void device_leaves(const DeviceModel& model, Staging& s, const Codes& codes) {
+  s.leaf.resize(codes.n * model.n_trees);
+  leaf_kernel<<<blocks_for(codes.n), threads_per_block>>>(model.trees(), codes, s.leaf.get());
   check_launch("leaf_kernel");
 }
 
 }  // namespace
 
-void accumulate(const DeviceModel& model, const uint8_t* codes, size_t n, const double* bias, double* margins) {
+void accumulate(const DeviceModel& model, const Chunk& chunk, const double* bias, double* margins) {
+  const size_t n = chunk.n;
   if (n == 0) return;
   Staging& s = staging();
   const uint32_t K = model.n_outputs;
+  const Codes codes = device_codes(model, s, chunk);
   s.bias.upload(bias, K);
   s.margins.resize(n * K);
   const unsigned blocks = blocks_for(n);
-  if (K <= 16) {
-    // Up to 16 outputs: one kernel from the codes, with the sums in registers.
-    s.codes.upload(codes, n * model.n_features);
-    const Trees trees = model.trees();
-    if (K == 1) {
-      predict_kernel<1><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
-    } else if (K <= 4) {
-      predict_kernel<4><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
-    } else {
-      predict_kernel<16><<<blocks, threads_per_block>>>(trees, s.codes.get(), n, s.bias.get(), s.margins.get());
-    }
-    check_launch("predict_kernel");
+  const Trees trees = model.trees();
+  // Up to 16 outputs: one kernel from the codes, with the sums in registers. More: the leaf indices first, then
+  // one output at a time.
+  if (K == 1) {
+    predict_kernel<1><<<blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
+  } else if (K <= 4) {
+    predict_kernel<4><<<blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
+  } else if (K <= 16) {
+    predict_kernel<16><<<blocks, threads_per_block>>>(trees, codes, s.bias.get(), s.margins.get());
   } else {
-    // More outputs: the leaf indices first, then one output at a time.
-    device_leaves(model, s, codes, n);
-    accumulate_kernel<<<blocks, threads_per_block>>>(model.trees(), s.leaf.get(), n, s.bias.get(), s.margins.get());
-    check_launch("accumulate_kernel");
+    device_leaves(model, s, codes);
+    accumulate_kernel<<<blocks, threads_per_block>>>(trees, s.leaf.get(), n, s.bias.get(), s.margins.get());
   }
+  check_launch("predict_kernel");
   s.margins.download(margins, n * K);
 }
 
-void leaf_index(const DeviceModel& model, const uint8_t* codes, size_t n, uint8_t* out) {
+void leaf_index(const DeviceModel& model, const Chunk& chunk, uint8_t* out) {
+  const size_t n = chunk.n;
   if (n == 0 || model.n_trees == 0) return;
   Staging& s = staging();
-  device_leaves(model, s, codes, n);
+  device_leaves(model, s, device_codes(model, s, chunk));
   s.leaf_rows.resize(n * model.n_trees);
   transpose(s.leaf.get(), model.n_trees, n, s.leaf_rows.get());
   s.leaf_rows.download(out, n * model.n_trees);
