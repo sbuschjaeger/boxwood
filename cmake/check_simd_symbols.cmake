@@ -4,7 +4,7 @@
 # Usage: cmake -DNM=<nm> -DOBJECTS=<objects, ;-separated> -P check_simd_symbols.cmake
 set(found "")
 foreach(obj IN LISTS OBJECTS)
-  if(NOT obj MATCHES "kernels/avx")
+  if(NOT obj MATCHES "kernels/avx|fit/losses_avx")
     continue()
   endif()
   execute_process(COMMAND "${NM}" -C "${obj}" OUTPUT_VARIABLE symbols RESULT_VARIABLE result)

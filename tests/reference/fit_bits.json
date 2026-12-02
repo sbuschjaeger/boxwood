@@ -1,0 +1,20 @@
+{
+ "binary/9000-observations/1-threads": "63c83bb48e1cd39f7f632f87d841811be75685b9372b936c283fcc9a61adb4e1",
+ "binary/9000-observations/3-threads": "63c83bb48e1cd39f7f632f87d841811be75685b9372b936c283fcc9a61adb4e1",
+ "binary/adam": "1878915672099a6274c45a560788c3cfed6756884f26e38dddeb77307159c72d",
+ "binary/gradient_descent": "94d8b4b1c8a6200773b626cdf206fb3b504942020f0c0d27c0458b7da97edb20",
+ "binary/prune": "7decc330aaae9e6d7b42e856867441ba1bb411b6596fe0f909ba000f961570f8",
+ "binary/tree_newton": "34a2db1f9daf6b4e9941c3c9eb99d6cd973e066901cab3c91bdc76d12a57c594",
+ "multiclass/9000-observations/1-threads": "0096c824f55d1fbe5ec0bbe6db18635f73751db2c75104105907048ae670db67",
+ "multiclass/9000-observations/3-threads": "0096c824f55d1fbe5ec0bbe6db18635f73751db2c75104105907048ae670db67",
+ "multiclass/adam": "214e0481162fa201fa5c65876032a0eb1a63343723e495b566317512ec563ba1",
+ "multiclass/gradient_descent": "267b79e20df6c3bfbe19be2da73292e087815b2620425c6d7a55e722ba58f7ab",
+ "multiclass/prune": "d3a0039d54449a41b0c7bbe208b67e6e22be3f765918605935e4e1f1825ad3f0",
+ "multiclass/tree_newton": "531dffc315af9ff333a35524461071747e45b972119defab7fa05d210771b8d5",
+ "regression/9000-observations/1-threads": "fd43a8be6e46de0555ebd49703140ed0e2f40798c64c95053fba91762ab8711e",
+ "regression/9000-observations/3-threads": "fd43a8be6e46de0555ebd49703140ed0e2f40798c64c95053fba91762ab8711e",
+ "regression/adam": "9b78abd24d9cf65d5114e283cb8cf1426e83d4f940874fcf54f607c5165f201f",
+ "regression/gradient_descent": "9b78abd24d9cf65d5114e283cb8cf1426e83d4f940874fcf54f607c5165f201f",
+ "regression/prune": "15d70923d954466d4ee9af98136b6da6ab50894ee1f7e8be6e4c699446505b8f",
+ "regression/tree_newton": "9b78abd24d9cf65d5114e283cb8cf1426e83d4f940874fcf54f607c5165f201f"
+}

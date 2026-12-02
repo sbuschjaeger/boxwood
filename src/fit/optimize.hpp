@@ -14,26 +14,50 @@
 
 namespace boxwood {
 
-/// Per-observation loss with its gradient and curvature, one small struct per task.
-/// `eval` writes the loss value, g = dloss/dF_k and h = d2loss/dF_k^2 for every
-/// output k, reading `margin` and the target `y` (n_outputs values each).
+/// The loss of a task with its gradient and curvature, one small struct per task. `eval` takes a batch of n
+/// observations: from their margins and targets (n x n_outputs each, row-major) it writes the loss of each (n
+/// values) and g = dloss/dF_k, h = d2loss/dF_k^2 (n x n_outputs); `scratch` holds n * n_outputs + n values. The
+/// logistic and softmax losses use the exp and log of losses.hpp (the same bits on every CPU and system).
 struct Squared {
   static constexpr bool line_search = false;    // the Newton step is exact
   static constexpr bool unit_curvature = true;  // h = 1 for every margin
-  static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
+  static void eval(const double* margin, const double* y, size_t n, uint32_t n_outputs, double* loss, double* g,
+                   double* h, double* scratch);
 };
 
 struct Logistic {
   static constexpr bool line_search = true;
   static constexpr bool unit_curvature = false;
-  static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
+  static void eval(const double* margin, const double* y, size_t n, uint32_t n_outputs, double* loss, double* g,
+                   double* h, double* scratch);
 };
 
 struct Softmax {
   static constexpr bool line_search = true;
   static constexpr bool unit_curvature = false;
-  static void eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h);
+  static void eval(const double* margin, const double* y, size_t n, uint32_t n_outputs, double* loss, double* g,
+                   double* h, double* scratch);
 };
+
+/// The buffers of the loss of one chunk of observations (see fit_chunk), one set per thread: the margins, the
+/// losses, the derivatives where the caller keeps none, and the scratch of Loss::eval.
+struct ChunkBuffers {
+  std::vector<double> margin, loss, g, h, scratch;
+};
+
+/// The calling thread's ChunkBuffers, with room for a chunk of n_outputs outputs.
+inline ChunkBuffers& chunk_buffers(uint32_t n_outputs) {
+  thread_local ChunkBuffers buffers;
+  const size_t n = size_t{4096} * n_outputs;
+  if (buffers.margin.size() < n) {
+    buffers.margin.resize(n);
+    buffers.loss.resize(4096);
+    buffers.g.resize(n);
+    buffers.h.resize(n);
+    buffers.scratch.resize(n + 4096);
+  }
+  return buffers;
+}
 
 /// The observations of a fit as the optimizers read them: the leaf index of every observation
 /// in every tree (n x n_trees), the target in fit units (y / sigma, n x K) and
@@ -137,29 +161,33 @@ inline double penalty(const FitData& f, std::span<const double> theta) {
   return p;
 }
 
-/// The first part of a pass for observations [i0, i1): the margins at theta, the loss and its derivatives (into g
-/// and h); returns the weighted loss sum. The arrays do not overlap, which lets the compiler keep the loads ahead.
-template <class Loss>
-inline double pass_chunk(const FitData& f, const double* __restrict theta, const uint8_t* __restrict leaf,
-                         const double* __restrict y, const double* __restrict w, double* __restrict g,
-                         double* __restrict h, size_t i0, size_t i1) {
+/// The margins at theta of observations [i0, i1) (at most one chunk), into margin (row-major).
+inline void chunk_margins(const FitData& f, const double* __restrict theta, const uint8_t* __restrict leaf, size_t i0,
+                          size_t i1, double* __restrict margin) {
   const uint32_t K = f.n_outputs, T = f.n_trees;
   const uint32_t* __restrict leaf_begin = f.leaf_begin;
-  double margin_small[8];
-  std::vector<double> margin_large(K > 8 ? K : 0);
-  double* margin = K > 8 ? margin_large.data() : margin_small;
-  double sum = 0.0;
   for (size_t i = i0; i < i1; ++i) {
+    double* m = margin + (i - i0) * K;
     const uint8_t* x = leaf + i * T;
-    for (uint32_t k = 0; k < K; ++k) margin[k] = theta[f.total + k];
+    for (uint32_t k = 0; k < K; ++k) m[k] = theta[f.total + k];
     for (uint32_t t = 0; t < T; ++t) {
       const double* lv = theta + leaf_begin[t] + static_cast<size_t>(x[t]) * K;
-      for (uint32_t k = 0; k < K; ++k) margin[k] += lv[k];
+      for (uint32_t k = 0; k < K; ++k) m[k] += lv[k];
     }
-    double l;
-    Loss::eval(margin, &y[i * K], K, l, &g[i * K], &h[i * K]);
-    sum += w[i] * l;
   }
+}
+
+/// The first part of a pass for observations [i0, i1): the losses and their derivatives at theta (into g and h,
+/// the observations' rows); returns the weighted loss sum, in observation order.
+template <class Loss>
+inline double pass_chunk(const FitData& f, const double* theta, size_t i0, size_t i1, double* g, double* h) {
+  const uint32_t K = f.n_outputs;
+  const FitObservations& r = f.train;
+  ChunkBuffers& b = chunk_buffers(K);
+  chunk_margins(f, theta, r.leaf.data(), i0, i1, b.margin.data());
+  Loss::eval(b.margin.data(), &r.y[i0 * K], i1 - i0, K, b.loss.data(), g + i0 * K, h + i0 * K, b.scratch.data());
+  double sum = 0.0;
+  for (size_t i = i0; i < i1; ++i) sum += r.weight[i] * b.loss[i - i0];
   return sum;
 }
 
@@ -178,15 +206,17 @@ inline PassSums pass(const FitData& f, std::span<const double> theta) {
   if (f.threads.pool == nullptr || f.threads.n <= 1) {
     // One thread: one go per observation (its loss, then its sums), with the loss added per chunk as with threads,
     // so the bits are those of any number of threads.
-    std::vector<double> margin(K), g(K), h(K);
+    ChunkBuffers& b = chunk_buffers(K);
     for (size_t c = 0; c < chunks; ++c) {
+      const size_t i0 = c * fit_chunk, i1 = std::min(n, (c + 1) * fit_chunk);
+      chunk_margins(f, theta.data(), r.leaf.data(), i0, i1, b.margin.data());
+      Loss::eval(b.margin.data(), &r.y[i0 * K], i1 - i0, K, b.loss.data(), b.g.data(), b.h.data(), b.scratch.data());
       double sum = 0.0;
-      for (size_t i = c * fit_chunk; i < std::min(n, (c + 1) * fit_chunk); ++i) {
-        margin_from_theta(f, &r.leaf[i * T], theta.data(), margin.data());
-        double l;
-        Loss::eval(margin.data(), &r.y[i * K], K, l, g.data(), h.data());
+      for (size_t i = i0; i < i1; ++i) {
         const double s = r.weight[i];
-        sum += s * l;
+        const double* g = &b.g[(i - i0) * K];
+        const double* h = &b.h[(i - i0) * K];
+        sum += s * b.loss[i - i0];
         for (uint32_t t = 0; t < T; ++t) {
           const size_t base = f.leaf_begin[t] + static_cast<size_t>(r.leaf[i * T + t]) * K;
           for (uint32_t k = 0; k < K; ++k) {
@@ -205,8 +235,8 @@ inline PassSums pass(const FitData& f, std::span<const double> theta) {
   }
   std::vector<double> g(n * K), h(n * K), chunk_loss(chunks, 0.0);
   for_each_item(f.threads, chunks, [&](size_t c) {
-    chunk_loss[c] = pass_chunk<Loss>(f, theta.data(), r.leaf.data(), r.y.data(), r.weight.data(), g.data(), h.data(),
-                                     c * fit_chunk, std::min(n, (c + 1) * fit_chunk));
+    chunk_loss[c] =
+        pass_chunk<Loss>(f, theta.data(), c * fit_chunk, std::min(n, (c + 1) * fit_chunk), g.data(), h.data());
   });
   for (const double l : chunk_loss) out.loss += l;
   const size_t parts = std::min<size_t>(f.threads.pool != nullptr ? f.threads.n : 1, size_t{T} + 1);

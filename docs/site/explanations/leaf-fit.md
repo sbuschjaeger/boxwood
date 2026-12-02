@@ -74,6 +74,8 @@ without the exact per-tree curvature.
 
 All sums are float64. A CPU fit adds the observations in chunks of 4,096: each chunk in observation order, then
 the chunks' sums in chunk order. The threads of `set_threads` share the chunks, so the result is the same bits for
-every number of threads; a fit of at most 4,096 observations adds them in plain observation order. The features are read once per call of the core, to compute the leaf index of every observation in every tree;
+every number of threads; a fit of at most 4,096 observations adds them in plain observation order. The losses use their
+own `exp` and `log` (see [Numerics](numerics.md#fits-the-same-bits-everywhere)), so a fit is also the same on
+every system. The features are read once per call of the core, to compute the leaf index of every observation in every tree;
 all passes then read these indices (one byte per observation and tree), so the features can be memory-mapped. The fitted
 values are written back as float32 leaves (or quantized to int8).

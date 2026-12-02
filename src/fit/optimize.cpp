@@ -4,6 +4,8 @@
 
 #include "fit/optimize.hpp"
 
+#include "fit/losses.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -11,41 +13,39 @@
 
 namespace boxwood {
 
-void Squared::eval(const double* margin, const double* y, uint32_t, double& loss, double* g, double* h) {
-  const double d = margin[0] - y[0];
-  loss = 0.5 * d * d;
-  g[0] = d;
-  h[0] = 1.0;
-}
-
-void Logistic::eval(const double* margin, const double* y, uint32_t, double& loss, double* g, double* h) {
-  const double f = margin[0];
-  // One exp for both: softplus(f) = max(f,0) + log1p(e) and sigmoid(f) with
-  // e = exp(-|f|), so neither overflows for any f.
-  const double e = std::exp(-std::fabs(f));
-  const double sp = std::max(f, 0.0) + std::log1p(e);
-  const double p = f >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e);
-  loss = sp - y[0] * f;
-  g[0] = p - y[0];
-  h[0] = p * (1.0 - p);
-}
-
-void Softmax::eval(const double* margin, const double* y, uint32_t n_outputs, double& loss, double* g, double* h) {
-  double m = margin[0];
-  for (uint32_t k = 1; k < n_outputs; ++k) m = std::max(m, margin[k]);
-  double sum = 0.0;
-  for (uint32_t k = 0; k < n_outputs; ++k) sum += std::exp(margin[k] - m);
-  const double lse = m + std::log(sum);
-  loss = lse;
-  for (uint32_t k = 0; k < n_outputs; ++k) {
-    loss -= y[k] * margin[k];
-    const double p = std::exp(margin[k] - lse);
-    g[k] = p - y[k];
-    h[k] = p * (1.0 - p);
+void Squared::eval(const double* margin, const double* y, size_t n, uint32_t, double* loss, double* g, double* h,
+                   double*) {
+  for (size_t i = 0; i < n; ++i) {
+    const double d = margin[i] - y[i];
+    loss[i] = 0.5 * d * d;
+    g[i] = d;
+    h[i] = 1.0;
   }
 }
 
+void Logistic::eval(const double* margin, const double* y, size_t n, uint32_t, double* loss, double* g, double* h,
+                    double*) {
+  losses::logistic(margin, y, n, loss, g, h);
+}
+
+void Softmax::eval(const double* margin, const double* y, size_t n, uint32_t n_outputs, double* loss, double* g,
+                   double* h, double* scratch) {
+  losses::softmax(margin, y, n, n_outputs, loss, g, h, scratch);
+}
+
 namespace {
+
+/// b^t for t >= 0 by squaring and multiplying: IEEE multiplications only, so the same bits on every system (pow of
+/// the math library is not), within a few ulp of b^t.
+double integer_power(double b, int64_t t) {
+  double result = 1.0;
+  while (t > 0) {
+    if ((t & 1) != 0) result *= b;
+    b *= b;
+    t >>= 1;
+  }
+  return result;
+}
 
 /// Stop-rule and holdout bookkeeping shared by every optimizer. After one
 /// iteration `step` records the objective, keeps the best iterate by holdout
@@ -116,14 +116,22 @@ double holdout_loss(const FitData& f, std::span<const double> theta) {
   if (f.device) return f.device->holdout_loss_sum(theta.data()) / r.weight_sum;
   std::vector<double> chunk_loss(chunks_of(r.n), 0.0);
   for_each_item(f.threads, chunk_loss.size(), [&](size_t c) {
-    std::vector<double> margin(n_outputs), g(n_outputs), h(n_outputs);
-    double sum = 0.0;
-    for (size_t i = c * fit_chunk; i < std::min(r.n, (c + 1) * fit_chunk); ++i) {
-      margin_from_theta(f, &r.leaf[i * T], theta.data(), margin.data());
-      double l;
-      Loss::eval(margin.data(), &r.y[i * n_outputs], n_outputs, l, g.data(), h.data());
-      sum += r.weight[i] * l;
+    const size_t i0 = c * fit_chunk, i1 = std::min(r.n, (c + 1) * fit_chunk);
+    ChunkBuffers& b = chunk_buffers(n_outputs);
+    // chunk_margins reads the training leaves of f; the holdout has its own.
+    const uint32_t* leaf_begin = f.leaf_begin;
+    for (size_t i = i0; i < i1; ++i) {
+      double* m = &b.margin[(i - i0) * n_outputs];
+      for (uint32_t k = 0; k < n_outputs; ++k) m[k] = theta[f.total + k];
+      for (uint32_t t = 0; t < T; ++t) {
+        const double* lv = theta.data() + leaf_begin[t] + static_cast<size_t>(r.leaf[i * T + t]) * n_outputs;
+        for (uint32_t k = 0; k < n_outputs; ++k) m[k] += lv[k];
+      }
     }
+    Loss::eval(b.margin.data(), &r.y[i0 * n_outputs], i1 - i0, n_outputs, b.loss.data(), b.g.data(), b.h.data(),
+               b.scratch.data());
+    double sum = 0.0;
+    for (size_t i = i0; i < i1; ++i) sum += r.weight[i] * b.loss[i - i0];
     chunk_loss[c] = sum;
   });
   double sum = 0.0;
@@ -257,17 +265,15 @@ class NewtonPasses {
     double* tg = trial_g_.data();
     double* th = trial_h_.data();
     for_each_item(f_.threads, chunks_, [&, margin, st, y, w, slot, tg, th](size_t chunk) {
-      double trial_margin_small[8];
-      std::vector<double> trial_margin_large(K > 8 ? K : 0);
-      double* trial_margin = K > 8 ? trial_margin_large.data() : trial_margin_small;
-      double sum = 0.0;
-      const size_t i1 = std::min(r.n, (chunk + 1) * fit_chunk);
-      for (size_t i = chunk * fit_chunk; i < i1; ++i) {
-        for (uint32_t k = 0; k < K; ++k) trial_margin[k] = margin[i * K + k] + c * st[slot[i] + k];
-        double l;
-        Loss::eval(trial_margin, &y[i * K], K, l, &tg[i * K], &th[i * K]);
-        sum += w[i] * l;
+      ChunkBuffers& b = chunk_buffers(K);
+      const size_t i0 = chunk * fit_chunk, i1 = std::min(r.n, (chunk + 1) * fit_chunk);
+      double* trial_margin = b.margin.data();
+      for (size_t i = i0; i < i1; ++i) {
+        for (uint32_t k = 0; k < K; ++k) trial_margin[(i - i0) * K + k] = margin[i * K + k] + c * st[slot[i] + k];
       }
+      Loss::eval(trial_margin, &y[i0 * K], i1 - i0, K, b.loss.data(), &tg[i0 * K], &th[i0 * K], b.scratch.data());
+      double sum = 0.0;
+      for (size_t i = i0; i < i1; ++i) sum += w[i] * b.loss[i - i0];
       chunk_loss_[chunk] = sum;
     });
     return total_loss() / r.weight_sum;
@@ -541,8 +547,8 @@ RunResult adam(const FitData& f, std::vector<double>& theta, Adam& st) {
   return pass_loop<Loss>(f, theta, [&](PassSums& sums, double) {
     const std::vector<double> grad = gradient(f, sums, theta);
     ++st.t;
-    const double c1 = 1.0 - std::pow(b1, static_cast<double>(st.t));
-    const double c2 = 1.0 - std::pow(b2, static_cast<double>(st.t));
+    const double c1 = 1.0 - integer_power(b1, st.t);
+    const double c2 = 1.0 - integer_power(b2, st.t);
     for (size_t j = 0; j < P; ++j) {
       st.m[j] = b1 * st.m[j] + (1.0 - b1) * grad[j];
       st.v[j] = b2 * st.v[j] + (1.0 - b2) * grad[j] * grad[j];

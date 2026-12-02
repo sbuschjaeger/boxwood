@@ -15,14 +15,23 @@ So `predict_margin` gives the same bits on AVX-512, AVX2, NEON, the scalar backe
 platform and with any number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees
 accurate: the import matches CatBoost within \(10^{-5}\) relative on all 51 test tasks.
 
-!!! note "`exp` and `log` come from the system"
-    The sigmoid and softmax of `predict`, the logistic and softmax losses of `fit`, `prune` and `update`, and
-    the Adam optimizer call `exp`, `log`, `log1p` and `pow` of the C++ standard library. Linux (glibc), macOS
-    and Windows round some of their results differently in the last bit. So on one system every backend and
-    thread count gives the same bits, but between systems these results can differ by about \(10^{-16}\)
-    relative; in CI it was at most \(4 \cdot 10^{-16}\). `predict_margin` uses only additions, which IEEE 754
-    rounds the same everywhere, so the margins stay identical on every system. The tests require the same bits
-    for the fit only on Linux, where the reference was recorded, and \(10^{-6}\) relative elsewhere.
+## Fits: the same bits everywhere
+
+A CPU fit (`fit`, `prune`, `update`) uses no function of the math library. The logistic and softmax losses compute
+`exp`, `log` and `log1p` themselves, with plain float64 operations: a range reduction, a polynomial, and the
+exponent set through the bits, accurate to a few ulp. Adam's \(\beta^t\) is a product. These are IEEE
+operations, which every CPU rounds the same, so a fit gives the same bits on every system (Linux, macOS, Windows),
+compiler and CPU, and with every number of threads. The losses run vectorized with AVX2 where the CPU has it and
+give the same bits as without it. CI checks this with the hashes of fitted models in `tests/test_fit_bits.py`.
+
+Compared with the math library's functions, a fit moves by a few ulp: on the reference cases of the tests, at most
+\(2 \cdot 10^{-16}\) relative.
+
+!!! note "`predict` uses the system's `exp`"
+    The sigmoid and softmax that `predict` applies to the margins call `std::exp`. Linux (glibc), macOS and
+    Windows round some of its results differently in the last bit, so the probabilities can differ by about
+    \(10^{-16}\) between systems; on one system every backend and thread count gives the same bits.
+    `predict_margin` uses only additions and is the same on every system.
 
 ## Fused multiply-add
 

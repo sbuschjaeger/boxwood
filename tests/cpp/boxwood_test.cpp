@@ -19,8 +19,10 @@
 #include "boxwood/ensemble.hpp"
 #include "boxwood/refinable.hpp"
 #include "cityhash.hpp"
+#include "fit/losses.hpp"
 #include "fit/prune.hpp"
 #include "io/json.hpp"
+#include "kernels/backend.hpp"
 
 static int g_failures = 0;
 
@@ -1150,6 +1152,68 @@ static void test_no_allocations() {
   }
 }
 
+// The batch losses: within a few ulp of the exact values (long double), and the AVX2 build gives the bits of the
+// generic one (where this CPU has AVX2).
+static void test_losses() {
+  std::mt19937_64 rng(3);
+  const size_t n = 1 << 20;
+  const uint32_t K = 3;
+  std::vector<double> f(n * K), y(n * K), loss(n * K), g(n * K), h(n * K), loss2(n * K), g2(n * K), h2(n * K);
+  std::vector<double> scratch(n * K + n);
+  for (size_t j = 0; j < n * K; ++j) {
+    // margins of every size, including large ones, where a naive formula overflows or cancels
+    f[j] = std::uniform_real_distribution<double>(-1, 1)(rng) * std::ldexp(1.0, static_cast<int>(rng() % 12) - 2);
+    y[j] = static_cast<double>(rng() % 2);
+  }
+  // |got - want| <= 1e-14 * max(1, scale), scale = |want| by default; a loss that is a difference of large terms
+  // passes their size (its float64 value cannot be more exact than that).
+  double worst = 0.0;
+  const auto compare = [&](double got, long double want, long double scale = -1.0L) {
+    const long double size = scale >= 0.0L ? scale : std::fabs(want);
+    const long double d = std::fabs(static_cast<long double>(got) - want) / std::max(1.0L, size);
+    worst = std::max(worst, static_cast<double>(d));
+  };
+  boxwood::losses::logistic(f.data(), y.data(), n, loss.data(), g.data(), h.data());
+  for (size_t i = 0; i < n; ++i) {
+    const long double x = f[i];
+    const long double e = std::exp(-std::fabs(x));
+    const long double p = x >= 0 ? 1.0L / (1.0L + e) : e / (1.0L + e);
+    compare(loss[i], std::max(x, 0.0L) + std::log1p(e) - y[i] * x);
+    compare(g[i], p - y[i]);
+    compare(h[i], p * (1.0L - p));
+  }
+  CHECK(worst < 1e-14);
+  boxwood::losses::softmax(f.data(), y.data(), n, K, loss.data(), g.data(), h.data(), scratch.data());
+  worst = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const double* fi = &f[i * K];
+    const long double mx = std::max({fi[0], fi[1], fi[2]});
+    long double e[3], sum = 0.0L;
+    for (uint32_t k = 0; k < K; ++k) sum += e[k] = std::exp(fi[k] - mx);
+    long double want = mx + std::log(sum), terms = std::fabs(want);
+    for (uint32_t k = 0; k < K; ++k) {
+      want -= y[i * K + k] * fi[k];
+      terms += std::fabs(y[i * K + k] * fi[k]);
+      const long double p = e[k] / sum;
+      compare(g[i * K + k], p - y[i * K + k]);
+      compare(h[i * K + k], p * (1.0L - p));
+    }
+    compare(loss[i], want, terms);
+  }
+  CHECK(worst < 1e-14);
+#if defined(__x86_64__) || defined(_M_X64)
+  if (boxwood::find_backend("avx2") != nullptr) {
+    boxwood::losses::generic::logistic(f.data(), y.data(), n, loss.data(), g.data(), h.data());
+    boxwood::losses::avx2::logistic(f.data(), y.data(), n, loss2.data(), g2.data(), h2.data());
+    CHECK(std::equal(loss.begin(), loss.begin() + n, loss2.begin()) &&
+          std::equal(g.begin(), g.begin() + n, g2.begin()) && std::equal(h.begin(), h.begin() + n, h2.begin()));
+    boxwood::losses::generic::softmax(f.data(), y.data(), n, K, loss.data(), g.data(), h.data(), scratch.data());
+    boxwood::losses::avx2::softmax(f.data(), y.data(), n, K, loss2.data(), g2.data(), h2.data(), scratch.data());
+    CHECK(std::equal(loss.begin(), loss.begin() + n, loss2.begin()) && g == g2 && h == h2);
+  }
+#endif
+}
+
 int main() {
   test_json();
   test_cityhash();
@@ -1170,6 +1234,7 @@ int main() {
   test_level_basis();
   test_choose_levels();
   test_no_allocations();
+  test_losses();
   if (g_failures != 0) {
     std::printf("%d failure(s)\n", g_failures);
     return 1;

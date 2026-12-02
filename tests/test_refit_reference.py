@@ -5,15 +5,14 @@ Every single fit (fixed, early_stop, update, and the cut of prune) gives the sam
 design: it used to warm-start each lambda from the previous solution; now every lambda is an independent fit from
 the start. So for the path the test checks that its result is, bit for bit, the fixed fit with the chosen lambda.
 
-The reference was recorded on Linux. The fit of the binary and multiclass losses calls exp, log and log1p, which
-come from the system's math library; macOS and Windows round some of their results differently in the last bit.
-So the same bits are required only on Linux, without BOXWOOD_FMA. Elsewhere, and in a build that fuses
-multiply-adds (bw.bit_exact() is false), the leaves, the bias and the losses only have to be within 1e-6 relative.
+The reference was recorded with the exp, log and pow of the math library; the fit now computes them itself (see
+src/fit/losses.hpp), which moves the binary and multiclass losses by a few ulp. So the leaves, the bias and the
+losses have to be within 1e-10 relative of the reference (1e-6 in a build that fuses multiply-adds,
+bw.bit_exact() false). test_fit_bits.py checks that the fit gives the same bits on every system.
 """
 
 import json
 import pathlib
-import sys
 
 import numpy as np
 import pytest
@@ -26,19 +25,16 @@ SCALARS = ["objective_start", "objective", "holdout_loss", "holdout_loss_start",
 EXACT = ["iterations", "converged", "no_gain", "splits_used", "trees_removed"]
 
 
-SAME_BITS = sys.platform == "linux" and bw.bit_exact()
+TOLERANCE = 1e-10 if bw.bit_exact() else 1e-6
 
 
 def assert_same(got, want, err_msg=""):
-    """Bit for bit on Linux without fusing; elsewhere |got - want| <= 1e-6 * max(1, |want|)."""
-    if SAME_BITS:
-        np.testing.assert_array_equal(got, want, err_msg=err_msg)
-        return
+    """|got - want| <= TOLERANCE * max(1, |want|), and NaN in the same places."""
     got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
     assert np.array_equal(np.isnan(got), np.isnan(want)), f"{err_msg}: NaN in one of the two"
     error = np.max(np.abs(np.nan_to_num(got) - np.nan_to_num(want)) / np.maximum(1.0, np.abs(np.nan_to_num(want))),
                    initial=0.0)
-    assert error <= 1e-6, f"{err_msg}: largest relative difference {error:.1e}"
+    assert error <= TOLERANCE, f"{err_msg}: largest relative difference {error:.1e}"
 
 
 def data(task):

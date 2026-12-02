@@ -14,7 +14,8 @@ include(GNUInstallDirs)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(BOXWOOD_SIMD x86)
-  set(BOXWOOD_SIMD_SOURCES src/kernels/avx2.cpp src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp)
+  set(BOXWOOD_SIMD_SOURCES src/kernels/avx2.cpp src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp
+                           src/fit/losses_avx2.cpp)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set(BOXWOOD_SIMD neon)
   set(BOXWOOD_SIMD_SOURCES src/kernels/neon.cpp)
@@ -35,6 +36,7 @@ add_library(boxwood STATIC
   src/io/json.cpp
   src/io/import_catboost.cpp
   src/io/serialize.cpp
+  src/fit/losses_generic.cpp
   src/fit/optimize.cpp
   src/fit/prune.cpp
   src/fit/refinable.cpp)
@@ -70,9 +72,20 @@ set_target_properties(boxwood PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(boxwood PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-set_source_files_properties(src/kernels/backend.cpp PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
+set_source_files_properties(src/kernels/backend.cpp src/fit/losses_generic.cpp
+                            PROPERTIES COMPILE_DEFINITIONS "BOXWOOD_SIMD_${BOXWOOD_SIMD}")
 # The SIMD backends are the only files compiled with SIMD flags; they are
 # selected at run time by the CPU check in backend.cpp.
+# The batch losses of the fit (src/fit/losses.hpp): their loops vectorize only if the compiler may evaluate both
+# sides of a select, which -fno-trapping-math allows (it changes no result). The AVX2 build has no -mfma: the
+# losses must give the same bits as the generic build.
+if(NOT MSVC)
+  set_property(SOURCE src/fit/losses_generic.cpp src/fit/losses_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS
+               -fno-trapping-math)
+endif()
+if(BOXWOOD_SIMD STREQUAL "x86")
+  set_property(SOURCE src/fit/losses_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS $<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2>)
+endif()
 if(MSVC)
   set_source_files_properties(src/kernels/avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
   set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512_vbmi.cpp
