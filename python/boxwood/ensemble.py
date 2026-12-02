@@ -622,17 +622,22 @@ class ObliviousTreeEnsemble:
         return np.asarray(self._inner.bias())
 
     def set_backend(self, name: str) -> None:
-        """Choose the prediction backend.
+        """Choose the backend of the predictions and fits.
 
         Args:
             name: ``"scalar"``, ``"avx2"``, ``"avx512"``, ``"avx512_vbmi"``
                 or ``"neon"``; ``""`` selects the best backend
-                available on this CPU (see :func:`boxwood.backends`). The
+                available on this CPU (see :func:`boxwood.backends`).
+                ``"cuda"`` runs the trees of ``predict``, ``predict_margin``
+                and ``leaf_index`` and the passes of ``fit``, ``prune`` and
+                ``update`` on the GPU; the CPU still encodes the features.
+                Its predictions are bit-identical to those of the CPU
+                backends; its fits agree with the CPU's within rounding. The
                 choice is not part of the serialized model.
 
         Raises:
             ValueError: If the name is unknown or the backend is not
-                available on this CPU.
+                available here.
         """
         self._inner.set_backend(name)
 

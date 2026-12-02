@@ -50,8 +50,10 @@ the first.
     Movable, not copyable.
 
 `void set_backend(std::string_view name)`
-:   `"scalar"`, `"avx2"`, `"avx512"`, `"avx512_vbmi"`, `"neon"`; `""` picks the best one for this CPU. Throws `Error` for an unknown or
-    unavailable backend. Not serialized.
+:   `"scalar"`, `"avx2"`, `"avx512"`, `"avx512_vbmi"`, `"neon"`, `"cuda"`; `""` picks the best one for this CPU.
+    With `"cuda"` the GPU evaluates the trees and, for a `RefinableEnsemble`, runs the passes of `fit`, `prune` and
+    `update` ([Run on a GPU](../how-to/gpu.md)). Throws `Error` for an unknown or unavailable backend. Not
+    serialized.
 
 `void set_threads(unsigned n)`
 :   Threads for the three prediction functions (default 1; 0 = one per hardware thread). `n > 1` starts `n - 1`
@@ -165,7 +167,8 @@ struct ObliviousTreeEnsemble::Split {
 ## Functions
 
 `std::vector<std::string> available_backends()`
-:   The backends available on this CPU, fastest first; the first is what `set_backend("")` picks.
+:   The CPU backends fastest first, then `"cuda"` if boxwood was built with `BOXWOOD_CUDA` and there is a CUDA
+    device; the first is what `set_backend("")` picks.
 
 `bool bit_exact()`
 :   `true` unless boxwood was built with `BOXWOOD_FMA=ON`. Then the compiler may fuse multiply-adds, and results

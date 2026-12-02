@@ -14,7 +14,7 @@ jobs=${JOBS:-8}
 fix=0
 [[ "${1:-}" == "--fix" ]] && fix=1
 
-mapfile -t files < <(git ls-files '*.cpp' '*.hpp')
+mapfile -t files < <(git ls-files '*.cpp' '*.hpp' '*.cu')
 echo "$("$clang_format" --version | head -1); $("$clang_tidy" --version | grep -m1 -i version)"
 
 # Formatting.

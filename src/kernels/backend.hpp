@@ -20,10 +20,15 @@ struct Backend {
                  uint8_t* codes);
   void (*accumulate)(const OteView&, const uint8_t* codes, size_t n_obs, const BlockScratch&, double* margins);
   void (*leaf_index)(const OteView&, const uint8_t* codes, size_t n_obs, const BlockScratch&, uint8_t* out);
+  /// The CUDA backend: the host encodes with the encoder of best_backend(),
+  /// the device evaluates the trees (see cuda/device.hpp); accumulate and
+  /// leaf_index are null.
+  bool device = false;
 };
 
-/// The first available backend of the table (fastest first), cached after the
-/// first call. The table ends with `scalar`, which is always available.
+/// The first available CPU backend of the table (fastest first), cached after
+/// the first call: `scalar` is always available. The CUDA backend comes after
+/// it, so it is never the default.
 const Backend& best_backend();
 
 /// The backend named `name`, or nullptr if the name is unknown or the backend

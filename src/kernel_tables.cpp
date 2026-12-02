@@ -10,9 +10,16 @@
 #include <tuple>
 
 #include "boxwood/ensemble.hpp"
+#include "cuda/device.hpp"
 #include "kernels/kernels.hpp"
 
 namespace boxwood {
+
+const cuda::DeviceModel& KernelTables::device_model(const OteView& view) const {
+  const std::lock_guard<std::mutex> lock(device_mutex_);
+  if (!device_) device_ = cuda::upload_model(view);
+  return *device_;
+}
 
 void KernelTables::build_split_conditions(const ObliviousTreeEnsemble& ensemble) {
   struct Cond {

@@ -11,8 +11,8 @@ margins on different CPUs. boxwood fixes the order by a rule that every backend 
 3. fit, pruning and update compute in float64 and round to float32 (or int8) only when they write the leaves
    back.
 
-So `predict_margin` gives the same bits on AVX-512, AVX2, NEON and the scalar backend, on every platform and with
-any number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees
+So `predict_margin` gives the same bits on AVX-512, AVX2, NEON, the scalar backend and the CUDA backend, on every
+platform and with any number of threads. The tests check this bit-exactly. float64 also keeps the sum of thousands of trees
 accurate: the import matches CatBoost within \(10^{-5}\) relative on all 51 test tasks.
 
 !!! note "`exp` and `log` come from the system"

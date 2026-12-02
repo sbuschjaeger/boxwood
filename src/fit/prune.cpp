@@ -142,7 +142,7 @@ PruneResult iht(const FitData& f, std::vector<double> bias, const LevelCost& cos
       }
     }
     for (uint32_t k = 0; k < n_outputs; ++k) theta[f.total + k] = bb[k];
-    const PassSums sums = pass<Loss>(f, theta);
+    const PassSums sums = sum_pass<Loss>(f, theta);
     // dJ/du_l(p) = the sum of dJ/dw_j over the leaves j with j mod 2^l = p:
     // start at the leaves, add each node's sum into its parent.
     std::fill(gu.begin(), gu.end(), 0.0);

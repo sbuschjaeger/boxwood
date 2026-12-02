@@ -159,7 +159,8 @@ NB_MODULE(_boxwood, m) {
   nb::exception<boxwood::Error>(m, "Error", PyExc_ValueError);
 
   m.def("backends", &boxwood::available_backends,
-        "Names of the prediction backends available on this CPU, fastest first.");
+        "Names of the backends available here: the CPU backends fastest first, then \"cuda\" if boxwood was "
+        "built with CUDA and there is a CUDA device.");
   m.def("bit_exact", &boxwood::bit_exact,
         "False if boxwood was built with BOXWOOD_FMA=ON: results then differ by rounding between "
         "platforms and backends.");

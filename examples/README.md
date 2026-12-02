@@ -12,6 +12,7 @@ as it goes. They share three small CatBoost models, one per task, in [`models/`]
 | [03-refinement](03-refinement/) | Adapt a model to new data: refit, prune, update online | Python |
 | [04-esp32](04-esp32/) | Predict on an ESP32, exactly as on the host; in QEMU or on a board | PlatformIO, QEMU (optional) |
 | [05-benchmark](05-benchmark/) | Time boxwood against CatBoost on larger models | Python |
+| [06-gpu](06-gpu/) | Predict and refit on a CUDA GPU, with the same predictions as on the CPU | boxwood built with CUDA, a CUDA GPU |
 
 Run them from the repository root after `pip install .`, for example:
 

@@ -4,11 +4,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace boxwood {
 
 class ObliviousTreeEnsemble;
+struct OteView;
+namespace cuda {
+class DeviceModel;
+}
 
 /// begin[i] = sum of size(j) for j < i, for i = 0..n.
 template <class Size>
@@ -72,7 +78,14 @@ struct KernelTables {
   std::vector<uint8_t> tree_mult;
   std::vector<double> block_unit;
 
+  /// The trees of `view` (the view of these tables) on the CUDA device,
+  /// uploaded at the first call; thread-safe.
+  const cuda::DeviceModel& device_model(const OteView& view) const;
+
  private:
+  mutable std::mutex device_mutex_;
+  mutable std::shared_ptr<const cuda::DeviceModel> device_;
+
   /// The distinct split conditions, each split's condition, and the slots of
   /// the single-observation kernels (needs split_begin).
   void build_split_conditions(const ObliviousTreeEnsemble& ensemble);

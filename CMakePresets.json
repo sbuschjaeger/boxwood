@@ -81,6 +81,17 @@
         "BOXWOOD_FMA": "ON",
         "Python_EXECUTABLE": "${sourceDir}/.venv/bin/python"
       }
+    },
+    {
+      "name": "cuda",
+      "displayName": "Release with the CUDA backend (nvcc on PATH or CMAKE_CUDA_COMPILER)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BOXWOOD_CUDA": "ON",
+        "Python_EXECUTABLE": "${sourceDir}/.venv/bin/python"
+      }
     }
   ]
 }

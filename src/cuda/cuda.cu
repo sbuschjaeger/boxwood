@@ -1,0 +1,639 @@
+// The CUDA backend (see device.hpp): the trees and the fit passes on the device.
+//
+// Every sum over observations runs in an order fixed by the number of
+// observations alone: a CUDA block of a fixed size takes a fixed range of
+// observations, and the partial sums of the blocks are added in block order.
+// So the results do not depend on the GPU or on the scheduling, and a fit gives
+// the same bits on every run. Prediction adds in tree order with explicit
+// round-to-nearest operations (__dadd_rn, __dmul_rn), which the compiler does
+// not fuse, so it gives the bits of the CPU backends.
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "boxwood/error.hpp"
+#include "cuda/device.hpp"
+#include "kernels/kernels.hpp"
+
+namespace boxwood {
+namespace cuda {
+
+namespace {
+
+void check(cudaError_t e, const char* what) {
+  if (e != cudaSuccess) throw Error(std::string("CUDA error in ") + what + ": " + cudaGetErrorString(e));
+}
+
+/// Checks the launch of the kernel before it.
+void check_launch(const char* kernel) { check(cudaGetLastError(), kernel); }
+
+/// A device array that frees itself. resize keeps the allocation when it is
+/// large enough (the contents are then undefined), so a reused array stops
+/// allocating.
+template <class T>
+class DeviceArray {
+ public:
+  DeviceArray() = default;
+  ~DeviceArray() { release(); }
+  DeviceArray(DeviceArray&& o) noexcept : p_(std::exchange(o.p_, nullptr)), n_(o.n_), cap_(o.cap_) {}
+  DeviceArray& operator=(DeviceArray&& o) noexcept {
+    if (this != &o) {
+      release();
+      p_ = std::exchange(o.p_, nullptr);
+      n_ = o.n_;
+      cap_ = o.cap_;
+    }
+    return *this;
+  }
+  DeviceArray(const DeviceArray&) = delete;
+  DeviceArray& operator=(const DeviceArray&) = delete;
+
+  void resize(size_t n) {
+    if (n > cap_) {
+      release();
+      check(cudaMalloc(&p_, std::max<size_t>(n, 1) * sizeof(T)), "cudaMalloc");
+      cap_ = n;
+    }
+    n_ = n;
+  }
+  void upload(const T* host, size_t n) {
+    resize(n);
+    if (n != 0) check(cudaMemcpy(p_, host, n * sizeof(T), cudaMemcpyHostToDevice), "cudaMemcpy to the device");
+  }
+  void upload(const std::vector<T>& host) { upload(host.data(), host.size()); }
+  void download(T* host, size_t n) const {
+    if (n != 0) check(cudaMemcpy(host, p_, n * sizeof(T), cudaMemcpyDeviceToHost), "cudaMemcpy to the host");
+  }
+  void zero() {
+    if (n_ != 0) check(cudaMemset(p_, 0, n_ * sizeof(T)), "cudaMemset");
+  }
+  T* get() const { return p_; }
+  size_t size() const { return n_; }
+
+ private:
+  void release() {
+    if (p_ != nullptr) cudaFree(p_);  // fails only at exit, when the context is gone
+    p_ = nullptr;
+    cap_ = n_ = 0;
+  }
+  T* p_ = nullptr;
+  size_t n_ = 0;
+  size_t cap_ = 0;
+};
+
+constexpr unsigned threads_per_block = 256;  // threads per block of the per-observation kernels
+constexpr size_t sum_chunk = 1024;           // observations per warp in block_sums
+constexpr size_t shared_hist_bytes = 48 * 1024;
+
+unsigned blocks_for(size_t n, unsigned threads = threads_per_block) {
+  return static_cast<unsigned>((n + threads - 1) / threads);
+}
+
+// ---------------------------------------------------------------------------
+// The trees.
+
+/// The trees as the kernels read them: per split its feature, kind (0: code >
+/// arg, 1: code == arg) and arg.
+struct Trees {
+  uint32_t n_trees, n_outputs, n_features;
+  bool int8;
+  const uint32_t* split_begin;  // T + 1
+  const uint8_t* depth;
+  const uint32_t* feature;
+  const uint8_t* kind;
+  const uint8_t* arg;
+  const float* leaves;             // Float32: leaves_by_output
+  const int8_t* leaves_q;          // Int8: leaves_q_by_output
+  const uint32_t* leaf_out_begin;  // T * K + 1
+  const uint8_t* mult;             // Int8: T
+  const double* unit;              // Int8: one per block of int8_tree_block trees
+};
+
+/// The leaf index of every observation in every tree, tree-major (leaf[t * n + i]), from the codes in the CPU
+/// encoder's block layout.
+__global__ void leaf_kernel(Trees m, const uint8_t* __restrict__ codes, size_t n, uint8_t* __restrict__ leaf) {
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const size_t b = i / block_size, nb = min(block_size, n - b * block_size);
+  const uint8_t* c = codes + b * block_size * m.n_features + (i - b * block_size);
+  for (uint32_t t = 0; t < m.n_trees; ++t) {
+    uint32_t idx = 0;
+    const uint32_t s0 = m.split_begin[t];
+    for (uint32_t l = 0; l < m.depth[t]; ++l) {
+      const uint32_t s = s0 + l;
+      const uint8_t v = c[size_t{m.feature[s]} * nb];
+      const bool bit = m.kind[s] != 0 ? v == m.arg[s] : v > m.arg[s];
+      idx |= uint32_t{bit} << l;
+    }
+    leaf[size_t{t} * n + i] = static_cast<uint8_t>(idx);
+  }
+}
+
+/// margins = bias + the leaf values, by the rule of scalar::accumulate_tail: Float32 adds each tree's leaf in tree
+/// order, Int8 adds unit * (the exact int32 sum of q * mult) per block of trees, in block order.
+__global__ void accumulate_kernel(Trees m, const uint8_t* __restrict__ leaf, size_t n, const double* __restrict__ bias,
+                                  double* __restrict__ margins) {
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const uint32_t K = m.n_outputs;
+  for (uint32_t k = 0; k < K; ++k) {
+    double sum = bias[k];
+    if (!m.int8) {
+      for (uint32_t t = 0; t < m.n_trees; ++t) {
+        const float w = m.leaves[m.leaf_out_begin[t * K + k] + leaf[size_t{t} * n + i]];
+        sum = __dadd_rn(sum, static_cast<double>(w));
+      }
+    } else {
+      for (uint32_t t0 = 0; t0 < m.n_trees; t0 += int8_tree_block) {
+        int32_t block = 0;
+        const uint32_t t1 = min(t0 + int8_tree_block, m.n_trees);
+        for (uint32_t t = t0; t < t1; ++t) {
+          block += int32_t{m.leaves_q[m.leaf_out_begin[t * K + k] + leaf[size_t{t} * n + i]]} * int32_t{m.mult[t]};
+        }
+        sum = __dadd_rn(sum, __dmul_rn(m.unit[t0 / int8_tree_block], static_cast<double>(block)));
+      }
+    }
+    margins[i * K + k] = sum;
+  }
+}
+
+/// out (cols x rows) = the transpose of in (rows x cols), both row-major, in tiles of 32 x 32.
+__global__ void transpose_kernel(const uint8_t* __restrict__ in, size_t rows, size_t cols, uint8_t* __restrict__ out) {
+  __shared__ uint8_t tile[32][33];
+  for (size_t r0 = size_t{blockIdx.x} * 32; r0 < rows; r0 += size_t{gridDim.x} * 32) {
+    for (size_t c0 = size_t{blockIdx.y} * 32; c0 < cols; c0 += size_t{gridDim.y} * 32) {
+      for (unsigned j = threadIdx.y; j < 32; j += blockDim.y) {
+        const size_t r = r0 + j, c = c0 + threadIdx.x;
+        if (r < rows && c < cols) tile[j][threadIdx.x] = in[r * cols + c];
+      }
+      __syncthreads();
+      for (unsigned j = threadIdx.y; j < 32; j += blockDim.y) {
+        const size_t c = c0 + j, r = r0 + threadIdx.x;
+        if (r < rows && c < cols) out[c * rows + r] = tile[threadIdx.x][j];
+      }
+      __syncthreads();
+    }
+  }
+}
+
+void transpose(const uint8_t* in, size_t rows, size_t cols, uint8_t* out) {
+  if (rows == 0 || cols == 0) return;
+  const dim3 grid(std::min<size_t>((rows + 31) / 32, 65535), std::min<size_t>((cols + 31) / 32, 65535));
+  transpose_kernel<<<grid, dim3(32, 8)>>>(in, rows, cols, out);
+  check_launch("transpose_kernel");
+}
+
+/// The buffers of the prediction calls of one host thread.
+struct Staging {
+  uint8_t* host = nullptr;  // pinned
+  size_t host_bytes = 0;
+  DeviceArray<uint8_t> codes, leaf, leaf_rows;
+  DeviceArray<double> bias, margins;
+  ~Staging() {
+    if (host != nullptr) cudaFreeHost(host);
+  }
+};
+
+Staging& staging() {
+  thread_local Staging s;
+  return s;
+}
+
+}  // namespace
+
+class DeviceModel {
+ public:
+  explicit DeviceModel(const OteView& v) {
+    n_trees = v.n_trees;
+    n_outputs = v.n_outputs;
+    n_features = v.n_features;
+    int8 = v.leaf_type == LeafType::int8;
+    const uint32_t S = v.split_begin[v.n_trees];
+    std::vector<uint32_t> feature(S);
+    std::vector<uint8_t> kind(S), arg(S);
+    for (uint32_t s = 0; s < S; ++s) {
+      const uint32_t c = v.split_cond[s];
+      feature[s] = v.cond_feature[c];
+      kind[s] = v.cond_kind[c];
+      arg[s] = v.cond_arg[c];
+    }
+    split_begin_.upload(v.split_begin, size_t{v.n_trees} + 1);
+    depth_.upload(v.depth, v.n_trees);
+    feature_.upload(feature);
+    kind_.upload(kind);
+    arg_.upload(arg);
+    const size_t TK = size_t{v.n_trees} * v.n_outputs;
+    leaf_out_begin_.upload(v.leaf_out_begin, TK + 1);
+    if (int8) {
+      leaves_q_.upload(v.leaves_q_by_output, v.leaf_out_begin[TK]);
+      mult_.upload(v.tree_mult, v.n_trees);
+      unit_.upload(v.block_unit, (size_t{v.n_trees} + int8_tree_block - 1) / int8_tree_block);
+    } else {
+      leaves_.upload(v.leaves_by_output, v.leaf_out_begin[TK]);
+    }
+  }
+
+  Trees trees() const {
+    return Trees{n_trees,        n_outputs,   n_features, int8,          split_begin_.get(), depth_.get(),
+                 feature_.get(), kind_.get(), arg_.get(), leaves_.get(), leaves_q_.get(),    leaf_out_begin_.get(),
+                 mult_.get(),    unit_.get()};
+  }
+
+  uint32_t n_trees = 0, n_outputs = 0, n_features = 0;
+  bool int8 = false;
+
+ private:
+  DeviceArray<uint32_t> split_begin_, feature_, leaf_out_begin_;
+  DeviceArray<uint8_t> depth_, kind_, arg_, mult_;
+  DeviceArray<float> leaves_;
+  DeviceArray<int8_t> leaves_q_;
+  DeviceArray<double> unit_;
+};
+
+bool available() {
+  static const bool has_device = [] {
+    int count = 0;
+    return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+  }();
+  return has_device;
+}
+
+std::shared_ptr<const DeviceModel> upload_model(const OteView& view) { return std::make_shared<DeviceModel>(view); }
+
+uint8_t* host_codes(size_t bytes) {
+  Staging& s = staging();
+  if (bytes > s.host_bytes) {
+    if (s.host != nullptr) cudaFreeHost(s.host);
+    s.host = nullptr;
+    s.host_bytes = 0;
+    check(cudaMallocHost(&s.host, std::max<size_t>(bytes, 1)), "cudaMallocHost");
+    s.host_bytes = bytes;
+  }
+  return s.host;
+}
+
+namespace {
+
+/// The leaf indices of n observations, tree-major, into s.leaf.
+void device_leaves(const DeviceModel& model, Staging& s, const uint8_t* codes, size_t n) {
+  s.codes.upload(codes, n * model.n_features);
+  s.leaf.resize(n * model.n_trees);
+  leaf_kernel<<<blocks_for(n), threads_per_block>>>(model.trees(), s.codes.get(), n, s.leaf.get());
+  check_launch("leaf_kernel");
+}
+
+}  // namespace
+
+void accumulate(const DeviceModel& model, const uint8_t* codes, size_t n, const double* bias, double* margins) {
+  if (n == 0) return;
+  Staging& s = staging();
+  device_leaves(model, s, codes, n);
+  s.bias.upload(bias, model.n_outputs);
+  s.margins.resize(n * model.n_outputs);
+  accumulate_kernel<<<blocks_for(n), threads_per_block>>>(model.trees(), s.leaf.get(), n, s.bias.get(),
+                                                          s.margins.get());
+  check_launch("accumulate_kernel");
+  s.margins.download(margins, n * model.n_outputs);
+}
+
+void leaf_index(const DeviceModel& model, const uint8_t* codes, size_t n, uint8_t* out) {
+  if (n == 0 || model.n_trees == 0) return;
+  Staging& s = staging();
+  device_leaves(model, s, codes, n);
+  s.leaf_rows.resize(n * model.n_trees);
+  transpose(s.leaf.get(), model.n_trees, n, s.leaf_rows.get());
+  s.leaf_rows.download(out, n * model.n_trees);
+}
+
+// ---------------------------------------------------------------------------
+// The fit.
+
+namespace {
+
+/// The loss of one observation at the margins F_k = margin[k] + c * step[k], as Squared, Logistic and Softmax
+/// in optimize.cpp; writes g and h (K values each) when they are not null.
+__device__ double eval_loss(Task task, uint32_t n_outputs, const double* margin, const double* step, double c,
+                            const double* y, double* g, double* h) {
+  const uint32_t K = n_outputs;
+  if (task == Task::regression) {
+    const double d = margin[0] + c * step[0] - y[0];
+    if (g != nullptr) {
+      g[0] = d;
+      h[0] = 1.0;
+    }
+    return 0.5 * d * d;
+  }
+  if (task == Task::binary) {
+    const double f = margin[0] + c * step[0];
+    const double e = exp(-fabs(f));
+    const double sp = fmax(f, 0.0) + log1p(e);
+    const double p = f >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e);
+    if (g != nullptr) {
+      g[0] = p - y[0];
+      h[0] = p * (1.0 - p);
+    }
+    return sp - y[0] * f;
+  }
+  double mx = margin[0] + c * step[0];
+  for (uint32_t k = 1; k < K; ++k) mx = fmax(mx, margin[k] + c * step[k]);
+  double sum = 0.0;
+  for (uint32_t k = 0; k < K; ++k) sum += exp(margin[k] + c * step[k] - mx);
+  const double lse = mx + log(sum);
+  double loss = lse;
+  for (uint32_t k = 0; k < K; ++k) {
+    const double f = margin[k] + c * step[k];
+    loss -= y[k] * f;
+    if (g != nullptr) {
+      const double p = exp(f - lse);
+      g[k] = p - y[k];
+      h[k] = p * (1.0 - p);
+    }
+  }
+  return loss;
+}
+
+/// Sums the threads_per_block values of a block in a fixed tree; the result is in thread 0.
+__device__ double block_sum(double v) {
+  __shared__ double s[threads_per_block];
+  s[threadIdx.x] = v;
+  __syncthreads();
+  for (unsigned stride = threads_per_block / 2; stride > 0; stride /= 2) {
+    if (threadIdx.x < stride) s[threadIdx.x] += s[threadIdx.x + stride];
+    __syncthreads();
+  }
+  return s[0];
+}
+
+/// margin (n x K) of the parameters theta: the bias, then each tree's leaf value in tree order.
+__global__ void margins_kernel(size_t n, uint32_t n_outputs, uint32_t n_trees, const uint32_t* __restrict__ leaf_begin,
+                               const uint8_t* __restrict__ leaf, const double* __restrict__ theta, size_t total,
+                               double* __restrict__ margin) {
+  const uint32_t K = n_outputs, T = n_trees;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  for (uint32_t k = 0; k < K; ++k) {
+    double m = theta[total + k];
+    for (uint32_t t = 0; t < T; ++t) m += theta[leaf_begin[t] + size_t{leaf[size_t{t} * n + i]} * K + k];
+    margin[i * K + k] = m;
+  }
+}
+
+/// The weighted loss of every observation at margin + c * step[slot] (slot: the observation's leaf in `block_leaf`
+/// times K, or 0 without it), summed per block of threads_per_block observations into partial[blockIdx.x]; writes the
+/// derivatives to g and h unless they are null.
+__global__ void loss_kernel(Task task, size_t n, uint32_t n_outputs, const uint8_t* __restrict__ block_leaf,
+                            const double* __restrict__ margin, const double* __restrict__ step, double c,
+                            const double* __restrict__ y, const double* __restrict__ w, double* __restrict__ g,
+                            double* __restrict__ h, double* __restrict__ partial) {
+  const uint32_t K = n_outputs;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  double v = 0.0;
+  if (i < n) {
+    const uint32_t slot = block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+    const double l = eval_loss(task, K, margin + i * K, step + slot, c, y + i * K, g != nullptr ? g + i * K : nullptr,
+                               h != nullptr ? h + i * K : nullptr);
+    v = w[i] * l;
+  }
+  const double s = block_sum(v);
+  if (threadIdx.x == 0) partial[blockIdx.x] = s;
+}
+
+/// out[0] = the sum of the n partial sums, in a fixed order (one block).
+__global__ void sum_kernel(const double* __restrict__ partial, size_t n, double* __restrict__ out) {
+  double v = 0.0;
+  for (size_t p = threadIdx.x; p < n; p += threads_per_block) v += partial[p];
+  const double s = block_sum(v);
+  if (threadIdx.x == 0) out[0] = s;
+}
+
+/// margin += c * step[slot] for every observation.
+__global__ void move_kernel(size_t n, uint32_t n_outputs, const uint8_t* __restrict__ block_leaf,
+                            const double* __restrict__ step, double c, double* __restrict__ margin) {
+  const uint32_t K = n_outputs;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (i >= n) return;
+  const uint32_t slot = block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+  for (uint32_t k = 0; k < K; ++k) margin[i * K + k] += c * step[slot + k];
+}
+
+/// The sums of w * g and w * h per bin (slot + k) of the observations: one warp per chunk of sum_chunk
+/// observations adds them in observation order into its own histogram of 2 * bins values (shared memory, or with
+/// shared = false its part of `partial`), which it writes to partial[blockIdx.x * 2 * bins ...].
+template <bool shared>
+__global__ void bin_sums_kernel(size_t n, uint32_t n_outputs, uint32_t bins, const uint8_t* __restrict__ block_leaf,
+                                const double* __restrict__ w, const double* __restrict__ g,
+                                const double* __restrict__ h, double* __restrict__ partial) {
+  const uint32_t K = n_outputs;
+  extern __shared__ double smem[];
+  const unsigned lane = threadIdx.x;
+  double* hist = shared ? smem : partial + size_t{blockIdx.x} * 2 * bins;
+  for (uint32_t j = lane; j < 2 * bins; j += 32) hist[j] = 0.0;
+  __syncwarp();
+  const size_t i0 = size_t{blockIdx.x} * sum_chunk, i1 = min(n, i0 + sum_chunk);
+  for (size_t base = i0; base < i1; base += 32) {
+    const size_t i = base + lane;
+    const uint32_t my_slot = i < i1 && block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+    const double my_w = i < i1 ? w[i] : 0.0;
+    const unsigned count = static_cast<unsigned>(min(size_t{32}, i1 - base));
+    for (unsigned j = 0; j < count; ++j) {
+      const uint32_t slot = __shfl_sync(0xffffffffu, my_slot, j);
+      const double wj = __shfl_sync(0xffffffffu, my_w, j);
+      const size_t ij = base + j;
+      for (uint32_t k = lane; k < K; k += 32) {
+        hist[2 * (slot + k)] += wj * g[ij * K + k];
+        hist[2 * (slot + k) + 1] += wj * h[ij * K + k];
+      }
+      __syncwarp();
+    }
+  }
+  if (shared) {
+    for (uint32_t j = lane; j < 2 * bins; j += 32) partial[size_t{blockIdx.x} * 2 * bins + j] = hist[j];
+  }
+}
+
+/// out[j] = the sum of partial[p * width + j] over p = 0 .. parts - 1, in order.
+__global__ void sum_parts_kernel(const double* __restrict__ partial, size_t parts, size_t width,
+                                 double* __restrict__ out) {
+  const size_t j = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  if (j >= width) return;
+  double v = 0.0;
+  for (size_t p = 0; p < parts; ++p) v += partial[p * width + j];
+  out[j] = v;
+}
+
+/// The observations of one set of a fit on the device.
+struct DeviceObs {
+  size_t n = 0;
+  DeviceArray<uint8_t> leaf;  // T x n
+  DeviceArray<double> y, w, margin;
+
+  void upload(size_t n_obs, uint32_t n_trees, uint32_t n_outputs, const uint8_t* host_leaf, const double* host_y,
+              const double* host_w) {
+    const uint32_t T = n_trees, K = n_outputs;
+    n = n_obs;
+    DeviceArray<uint8_t> rows;
+    rows.upload(host_leaf, n * T);
+    leaf.resize(n * T);
+    transpose(rows.get(), n, T, leaf.get());
+    y.upload(host_y, n * K);
+    w.upload(host_w, n);
+    margin.resize(n * K);
+  }
+};
+
+}  // namespace
+
+struct DeviceFit::Impl {
+  Task task;
+  uint32_t n_outputs, n_trees;
+  std::vector<uint32_t> leaf_begin;  // n_trees + 1
+  size_t total;
+  DeviceArray<uint32_t> device_leaf_begin;
+  DeviceObs train, hold;
+  DeviceArray<double> g, h, trial_g, trial_h;  // train: n x n_outputs
+  DeviceArray<double> theta, step, zeros;
+  DeviceArray<double> partial, result;
+  DeviceArray<double> sums;  // pass: 2 values per parameter
+
+  /// The leaf row of block b in set `o` (null for the bias).
+  const uint8_t* block_leaf(const DeviceObs& o, uint32_t b) const {
+    return b < n_trees ? o.leaf.get() + size_t{b} * o.n : nullptr;
+  }
+  uint32_t block_len(uint32_t b) const { return b < n_trees ? leaf_begin[b + 1] - leaf_begin[b] : n_outputs; }
+
+  void set_margins(DeviceObs& o, const double* host_theta) {
+    theta.upload(host_theta, total + n_outputs);
+    if (o.n == 0) return;
+    margins_kernel<<<blocks_for(o.n), threads_per_block>>>(o.n, n_outputs, n_trees, device_leaf_begin.get(),
+                                                           o.leaf.get(), theta.get(), total, o.margin.get());
+    check_launch("margins_kernel");
+  }
+
+  /// The weighted loss sum of set `o` at margin + c * step (on the device), with derivatives into g, h.
+  double loss_sum(const DeviceObs& o, uint32_t b, const double* device_step, double c, double* out_g, double* out_h) {
+    if (o.n == 0) return 0.0;
+    const unsigned blocks = blocks_for(o.n);
+    partial.resize(blocks);
+    loss_kernel<<<blocks, threads_per_block>>>(task, o.n, n_outputs, block_leaf(o, b), o.margin.get(), device_step, c,
+                                               o.y.get(), o.w.get(), out_g, out_h, partial.get());
+    check_launch("loss_kernel");
+    result.resize(1);
+    sum_kernel<<<1, threads_per_block>>>(partial.get(), blocks, result.get());
+    check_launch("sum_kernel");
+    double v = 0.0;
+    result.download(&v, 1);
+    return v;
+  }
+
+  /// The sums of w * g and w * h of block b over the training observations, interleaved (g, h) per parameter,
+  /// into out (device, 2 * len values).
+  void bin_sums(uint32_t b, double* out) {
+    const uint32_t bins = block_len(b);
+    const size_t n = train.n;
+    const size_t parts = std::max<size_t>(1, (n + sum_chunk - 1) / sum_chunk);
+    partial.resize(parts * 2 * bins);
+    const size_t hist_bytes = size_t{2} * bins * sizeof(double);
+    if (n == 0) {
+      partial.zero();
+    } else if (hist_bytes <= shared_hist_bytes) {
+      bin_sums_kernel<true><<<static_cast<unsigned>(parts), 32, hist_bytes>>>(
+          n, n_outputs, bins, block_leaf(train, b), train.w.get(), g.get(), h.get(), partial.get());
+      check_launch("bin_sums_kernel");
+    } else {
+      bin_sums_kernel<false><<<static_cast<unsigned>(parts), 32>>>(n, n_outputs, bins, block_leaf(train, b),
+                                                                   train.w.get(), g.get(), h.get(), partial.get());
+      check_launch("bin_sums_kernel");
+    }
+    sum_parts_kernel<<<blocks_for(2 * bins), threads_per_block>>>(partial.get(), parts, size_t{2} * bins, out);
+    check_launch("sum_parts_kernel");
+  }
+};
+
+DeviceFit::DeviceFit(Task task, uint32_t n_outputs, uint32_t n_trees, const uint32_t* leaf_begin, size_t n,
+                     const uint8_t* leaf, const double* y, const double* weight, size_t n_hold,
+                     const uint8_t* hold_leaf, const double* hold_y, const double* hold_weight)
+    : impl_(std::make_unique<Impl>()) {
+  Impl& f = *impl_;
+  f.task = task;
+  f.n_outputs = n_outputs;
+  f.n_trees = n_trees;
+  f.leaf_begin.assign(leaf_begin, leaf_begin + n_trees + 1);
+  f.total = leaf_begin[n_trees];
+  f.device_leaf_begin.upload(f.leaf_begin);
+  f.train.upload(n, n_trees, n_outputs, leaf, y, weight);
+  if (n_hold > 0) f.hold.upload(n_hold, n_trees, n_outputs, hold_leaf, hold_y, hold_weight);
+  for (DeviceArray<double>* a : {&f.g, &f.h, &f.trial_g, &f.trial_h}) a->resize(n * n_outputs);
+  uint32_t max_len = n_outputs;
+  for (uint32_t t = 0; t < n_trees; ++t) max_len = std::max(max_len, leaf_begin[t + 1] - leaf_begin[t]);
+  f.step.resize(max_len);
+  const std::vector<double> zeros(n_outputs, 0.0);
+  f.zeros.upload(zeros);
+}
+
+DeviceFit::~DeviceFit() = default;
+
+void DeviceFit::start(const double* theta) { impl_->set_margins(impl_->train, theta); }
+
+double DeviceFit::trial_loss(uint32_t block, const double* step, double c) {
+  Impl& f = *impl_;
+  f.step.upload(step, f.block_len(block));
+  return f.loss_sum(f.train, block, f.step.get(), c, f.trial_g.get(), f.trial_h.get());
+}
+
+void DeviceFit::accept(uint32_t block, const double* step, double c) {
+  Impl& f = *impl_;
+  if (c != 0.0 && f.train.n > 0) {
+    f.step.upload(step, f.block_len(block));
+    move_kernel<<<blocks_for(f.train.n), threads_per_block>>>(f.train.n, f.n_outputs, f.block_leaf(f.train, block),
+                                                              f.step.get(), c, f.train.margin.get());
+    check_launch("move_kernel");
+  }
+  std::swap(f.g, f.trial_g);
+  std::swap(f.h, f.trial_h);
+}
+
+void DeviceFit::block_sums(uint32_t block, double* grad, double* curv) {
+  Impl& f = *impl_;
+  const uint32_t len = f.block_len(block);
+  f.sums.resize(size_t{2} * len);
+  f.bin_sums(block, f.sums.get());
+  std::vector<double> both(size_t{2} * len);
+  f.sums.download(both.data(), both.size());
+  for (uint32_t j = 0; j < len; ++j) {
+    grad[j] = both[2 * j];
+    curv[j] = both[2 * j + 1];
+  }
+}
+
+double DeviceFit::pass(const double* theta, double* grad, double* curv) {
+  Impl& f = *impl_;
+  f.set_margins(f.train, theta);
+  const double loss = f.loss_sum(f.train, f.n_trees, f.zeros.get(), 0.0, f.g.get(), f.h.get());
+  const size_t P = f.total + f.n_outputs;
+  f.sums.resize(2 * P);
+  for (uint32_t b = 0; b <= f.n_trees; ++b) {
+    const size_t off = b < f.n_trees ? f.leaf_begin[b] : f.total;
+    f.bin_sums(b, f.sums.get() + 2 * off);
+  }
+  std::vector<double> both(2 * P);
+  f.sums.download(both.data(), both.size());
+  for (size_t j = 0; j < P; ++j) {
+    grad[j] = both[2 * j];
+    curv[j] = both[2 * j + 1];
+  }
+  return loss;
+}
+
+double DeviceFit::holdout_loss_sum(const double* theta) {
+  Impl& f = *impl_;
+  f.set_margins(f.hold, theta);
+  return f.loss_sum(f.hold, f.n_trees, f.zeros.get(), 0.0, nullptr, nullptr);
+}
+
+}  // namespace cuda
+}  // namespace boxwood

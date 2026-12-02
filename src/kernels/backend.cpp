@@ -3,6 +3,8 @@
 
 #include "kernels/backend.hpp"
 
+#include "cuda/device.hpp"
+
 #include <string>
 #include <vector>
 
@@ -49,7 +51,7 @@ bool avx512_vbmi_available() {
 bool neon_available() { return true; }  // part of every AArch64 CPU
 #endif
 
-// Fastest first; the last entry is always available.
+// The CPU backends fastest first (scalar is always available), then the CUDA backend.
 const Backend backends[] = {
 #if defined(BOXWOOD_SIMD_x86)
     {"avx512_vbmi", avx512_vbmi_available, 64, avx512_vbmi::encode, avx512_vbmi::accumulate, avx512_vbmi::leaf_index},
@@ -59,6 +61,7 @@ const Backend backends[] = {
     {"neon", neon_available, 16, scalar::encode, neon::accumulate, neon::leaf_index},
 #endif
     {"scalar", scalar_available, 1, scalar::encode, scalar::accumulate, scalar::leaf_index},
+    {"cuda", cuda::available, 1, nullptr, nullptr, nullptr, true},
 };
 
 }  // namespace
@@ -68,7 +71,7 @@ const Backend& best_backend() {
     for (const Backend& b : backends) {
       if (b.available()) return b;
     }
-    return backends[0];  // unreachable: the last backend is always available
+    return backends[0];  // unreachable: scalar is always available
   }();
   return best;
 }

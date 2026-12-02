@@ -50,10 +50,11 @@ struct Batch {
   std::vector<std::span<const uint32_t>> categorical_codes = {};
 };
 
-/// The names of the prediction backends available on this CPU, fastest first
-/// ("avx512_vbmi", "avx512", "avx2" on x86-64, "neon" on AArch64, then "scalar");
-/// the first one is the default of every ensemble (see
-/// ObliviousTreeEnsemble::set_backend).
+/// The names of the backends available here: the CPU backends fastest first
+/// ("avx512_vbmi", "avx512", "avx2" on x86-64, "neon" on AArch64, then "scalar"),
+/// then "cuda" if boxwood was built with BOXWOOD_CUDA and there is a CUDA device.
+/// The first one is the default of every ensemble (see
+/// ObliviousTreeEnsemble::set_backend); "cuda" never is.
 std::vector<std::string> available_backends();
 
 /// Whether this build rounds a*b+c as a multiply and an add, as every platform
@@ -198,10 +199,13 @@ class ObliviousTreeEnsemble {
   /// The bias, K values.
   std::vector<double> bias() const;
 
-  /// Choose the prediction backend by name ("scalar", "avx2", "avx512",
-  /// "avx512_vbmi", "neon"); "" selects the best backend available on this CPU. The
-  /// choice is not serialized. Throws Error if the name is unknown or the
-  /// backend is not available here.
+  /// Choose the backend by name ("scalar", "avx2", "avx512", "avx512_vbmi",
+  /// "neon", "cuda"); "" selects the best CPU backend. With "cuda" the device
+  /// evaluates the trees of predict_margin, predict and leaf_index (bit-exact
+  /// with the CPU backends) and runs the passes of a RefinableEnsemble's fit,
+  /// prune and update; the CPU encodes the features. The choice is not
+  /// serialized. Throws Error if the name is unknown or the backend is not
+  /// available here.
   void set_backend(std::string_view name);
 
   /// Use `n` threads for predict_margin, predict and leaf_index (1 by
@@ -267,10 +271,22 @@ class ObliviousTreeEnsemble {
   /// Checks the shapes of batch and of `out` (`out_per_obs` values per observation),
   /// encodes batch in observation blocks and calls kernel(backend, view, codes, n_obs,
   /// scratch, out_block) per block, where out_block holds the block's observations
-  /// of `out`; all scratch memory comes from `workspace`.
+  /// of `out`; all scratch memory comes from `workspace`. The encoder is the
+  /// chosen CPU backend's (best_backend() for the CUDA backend). With `pad`, a
+  /// block that does not fill the backend's vector groups is padded (n_obs is then
+  /// larger than the block's observations).
   template <class T, class Kernel>
-  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace,
-                      Kernel kernel) const;
+  void for_each_block(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace, Kernel kernel,
+                      bool pad = true) const;
+
+  /// Whether the calls run on the CUDA backend (set_backend("cuda")).
+  bool on_device() const;
+
+  /// predict_margin (T = double, out_per_obs = K) or leaf_index (T = uint8_t,
+  /// out_per_obs = n_trees) on the CUDA backend: the host encodes chunks of
+  /// observations, the device evaluates the trees.
+  template <class T>
+  void device_call(const Batch& batch, std::span<T> out, size_t out_per_obs, Workspace& workspace) const;
 
   Task task_ = Task::regression;
   uint32_t n_outputs_ = 1;

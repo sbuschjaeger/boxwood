@@ -6,6 +6,7 @@ option(BOXWOOD_SANITIZE "Add -fsanitize=address,undefined (GCC/Clang only)" OFF)
 option(BOXWOOD_PYTHON "Build the Python extension module boxwood._boxwood" ${PROJECT_IS_TOP_LEVEL})
 option(BOXWOOD_TESTS "Build the C++ tests" ${PROJECT_IS_TOP_LEVEL})
 option(BOXWOOD_FMA "Let the compiler fuse multiply-adds (slightly faster fits, no longer bit-exact)" OFF)
+option(BOXWOOD_CUDA "Build the CUDA backend (needs the CUDA toolkit)" OFF)
 
 # The SIMD backends of the target: x86-64 has AVX2 and AVX-512 (checked at run
 # time), AArch64 always has NEON. backend.cpp lists only the compiled ones.
@@ -38,6 +39,30 @@ add_library(boxwood STATIC
   src/fit/prune.cpp
   src/fit/refinable.cpp)
 add_library(boxwood::boxwood ALIAS boxwood)
+
+# The CUDA backend: cuda.cu with the CUDA toolkit, else stub.cpp (no device).
+# The architectures default to the GPU of this machine; set CMAKE_CUDA_ARCHITECTURES
+# for others (e.g. "75;80;86;89;90").
+if(BOXWOOD_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES native)
+  endif()
+  enable_language(CUDA)
+  target_sources(boxwood PRIVATE src/cuda/cuda.cu)
+  set_target_properties(boxwood PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY None
+                                           CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+  # The static CUDA runtime, linked by every target that links boxwood (also through find_package(boxwood)), so
+  # the programs and the Python module need no CUDA library at run time, only the driver.
+  find_library(BOXWOOD_CUDART_STATIC NAMES cudart_static HINTS ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES} REQUIRED)
+  target_link_libraries(boxwood PUBLIC "${BOXWOOD_CUDART_STATIC}")
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(boxwood PUBLIC ${CMAKE_DL_LIBS} rt)
+  endif()
+  # Each host thread gets its own stream, so fits on several threads run side by side.
+  target_compile_options(boxwood PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--default-stream=per-thread>)
+else()
+  target_sources(boxwood PRIVATE src/cuda/stub.cpp)
+endif()
 target_compile_features(boxwood PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(boxwood PUBLIC Threads::Threads)
@@ -72,11 +97,11 @@ if(BOXWOOD_FMA)
 else()
   set(BOXWOOD_FP_CONTRACT $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 endif()
-target_compile_options(boxwood PRIVATE ${BOXWOOD_FP_CONTRACT})
+target_compile_options(boxwood PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${BOXWOOD_FP_CONTRACT}>)
 if(MSVC)
-  target_compile_options(boxwood PRIVATE /W4)
+  target_compile_options(boxwood PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4>)
 else()
-  target_compile_options(boxwood PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(boxwood PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
   if(BOXWOOD_SANITIZE)
     target_compile_options(boxwood PUBLIC -fsanitize=address,undefined)
     target_link_options(boxwood PUBLIC -fsanitize=address,undefined)

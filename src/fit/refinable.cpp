@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "cuda/device.hpp"
 #include "fit/optimize.hpp"
 #include "fit/prune.hpp"
 #include "kernel_tables.hpp"
@@ -96,6 +97,14 @@ FitData RefinableEnsemble::fit_data(const Batch& data, const Batch& holdout, dou
   if (holdout.n > 0) {
     d.hold = fit_observations(holdout);
     BW_CHECK(d.hold.weight_sum > 0.0, "the sum of the holdout weights must be positive");
+  }
+  // The CUDA backend: the observations move to the device, where the passes of the fit run.
+  if (on_device()) {
+    d.device = std::make_shared<cuda::DeviceFit>(task_, n_outputs_, d.n_trees, d.leaf_begin, d.train.n,
+                                                 d.train.leaf.data(), d.train.y.data(), d.train.weight.data(), d.hold.n,
+                                                 d.hold.leaf.data(), d.hold.y.data(), d.hold.weight.data());
+    std::vector<uint8_t>().swap(d.train.leaf);
+    std::vector<uint8_t>().swap(d.hold.leaf);
   }
   return d;
 }

@@ -2,8 +2,8 @@ name: Test
 
 # The C++ and Python tests, and the examples as end-to-end tests (tests/test_examples.py), on Linux
 # (x86-64 and ARM64, GCC and Clang), macOS and Windows (MSVC): on every pull request and every push to
-# main. The sanitizer build and the ESP32 example (built and run in Espressif's QEMU) are jobs of
-# their own.
+# main. The sanitizer build, the CUDA build and the ESP32 example (built and run in Espressif's QEMU)
+# are jobs of their own.
 on:
   pull_request:
   push:
@@ -84,6 +84,32 @@ jobs:
         run: cmake --preset debug && cmake --build build/debug -j 4
       - name: C++ tests
         run: cd build/debug && ctest --output-on-failure
+
+  # The CUDA backend with the toolkit from pip (nvcc and nvvm of the same version). The runners have no GPU, so
+  # this checks that it compiles and links, and that every test passes without a device (the CUDA tests skip).
+  cuda:
+    name: CUDA backend (build, no GPU)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Python environment and the CUDA toolkit
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --quiet $PYTHON_PACKAGES \
+            nvidia-cuda-nvcc==13.2.78 nvidia-nvvm==13.2.78 nvidia-cuda-runtime==13.2.86
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          toolkit=$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], "cu13"))')
+          cmake --preset cuda -DCMAKE_CUDA_COMPILER="$toolkit/bin/nvcc" -DCMAKE_CUDA_ARCHITECTURES=75
+          cmake --build build/cuda -j 4
+      - name: C++ tests
+        run: cd build/cuda && ctest --output-on-failure
+      - name: Python tests and examples
+        run: BOXWOOD_PKG_DIR=build/cuda/python python -m pytest tests -rfs
 
   esp32:
     name: ESP32 example in QEMU

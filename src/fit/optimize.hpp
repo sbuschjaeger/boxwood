@@ -4,10 +4,12 @@
 // pass over the observations, and minimize, which runs an optimizer on it.
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
 #include "boxwood/refinable.hpp"
+#include "cuda/device.hpp"
 
 namespace boxwood {
 
@@ -58,6 +60,9 @@ struct FitData {
   StopRule stop;
   FitObservations train;
   FitObservations hold;  // n = 0: no holdout
+  // The observations on the CUDA device (the CUDA backend): the passes run there,
+  // and train.leaf and hold.leaf are empty.
+  std::shared_ptr<cuda::DeviceFit> device;
 };
 
 // ---------------------------------------------------------------------------
@@ -122,6 +127,18 @@ inline PassSums pass(const FitData& f, std::span<const double> theta) {
     }
   }
   out.weight_sum = r.weight_sum;
+  return out;
+}
+
+/// One pass over the training observations, on the device if the fit has one.
+template <class Loss>
+inline PassSums sum_pass(const FitData& f, std::span<const double> theta) {
+  if (!f.device) return pass<Loss>(f, theta);
+  PassSums out;
+  out.g.assign(f.total + f.n_outputs, 0.0);
+  out.h.assign(f.total + f.n_outputs, 0.0);
+  out.loss = f.device->pass(theta.data(), out.g.data(), out.h.data());
+  out.weight_sum = f.train.weight_sum;
   return out;
 }
 

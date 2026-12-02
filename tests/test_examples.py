@@ -19,10 +19,13 @@ import catboost
 import pytest
 from conftest import PKG_DIR
 
+import boxwood as bw
+
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
 MODELS = EXAMPLES / "models"
-BUILD = ROOT / "build" / "release"
+# The build tree of the tested package (build/<preset>/python), else build/release.
+BUILD = PKG_DIR.parent if (PKG_DIR.parent / "CMakeCache.txt").exists() else ROOT / "build" / "release"
 TASKS = ("regression", "binary", "multiclass")
 
 
@@ -95,6 +98,12 @@ def test_refinement():
 
 def test_benchmark():
     assert "### categorical" in python("05-benchmark/benchmark.py", "--quick")
+
+
+def test_gpu():
+    """Without the CUDA backend the example says so and stops."""
+    out = python("06-gpu/gpu.py")
+    assert ("5. the saved GPU refit" in out) if "cuda" in bw.backends() else ("no CUDA backend" in out)
 
 
 @pytest.mark.skipif(shutil.which("pio") is None, reason="needs PlatformIO (pio)")

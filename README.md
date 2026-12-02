@@ -15,7 +15,8 @@ features, one-hot categorical features, and CatBoost's CTR tables. You can refit
 on new data, prune the ensemble to a split budget, and update the leaves online.
 
 The C++20 library uses AVX2 and AVX-512 on x86-64, NEON for int8 leaves on 64-bit ARM, and
-a portable scalar backend. The Python package wraps the library with nanobind.
+a portable scalar backend; an optional CUDA backend runs prediction and refinement on a GPU. The
+Python package wraps the library with nanobind.
 
 In a single-threaded regression benchmark on an AMD Ryzen AI Max+ 395, the AVX-512 float32
 backend took 20 µs for one observation and 8.3 ms for 50,000 observations. CatBoost took
@@ -68,7 +69,9 @@ print(report["splits_used"], "of", model.info()["n_splits"], "splits")
 
 [`examples/`](examples/) has short, commented examples on three shared models (regression, binary,
 multiclass): serving from Python, serving from C++ with `find_package(boxwood)`, refining a model to
-new data, predicting on an ESP32 microcontroller, and a benchmark against CatBoost. CI runs them all.
+new data, predicting on an ESP32 microcontroller, a benchmark against CatBoost, and prediction and
+refinement on a CUDA GPU. CI runs them all; its machines have no GPU, so there the GPU example only
+reports that.
 
 ## Documentation
 

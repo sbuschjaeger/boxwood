@@ -23,6 +23,7 @@ nav = [
     { "Save and load a model" = "how-to/save-load.md" },
     { "Use boxwood from C++" = "how-to/cpp.md" },
     { "Run on a microcontroller" = "how-to/microcontroller.md" },
+    { "Run on a GPU" = "how-to/gpu.md" },
     { "Benchmark against CatBoost" = "how-to/benchmark.md" },
   ] },
   { "Explanations" = [
@@ -76,6 +77,6 @@ pymdownx.details = {}
 pymdownx.highlight = { anchor_linenums = true }
 pymdownx.arithmatex = { generic = true }
 pymdownx.superfences = {}
-# The tutorials and how-to guides include the code of examples/ (the sections between "--8<-- [start:name]" and
-# "--8<-- [end:name]"), which tests/test_examples.py runs; a missing file or section fails the build.
+# The tutorials and how-to guides include whole files of examples/ ("--8<-- path"), which tests/test_examples.py
+# runs; a missing file fails the build.
 pymdownx.snippets = { base_path = ["."], check_paths = true, dedent_subsections = true }

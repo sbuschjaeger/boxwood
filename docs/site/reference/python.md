@@ -23,8 +23,10 @@ directly (`import boxwood as bw; bw.ObliviousTreeEnsemble`).
 ## Module functions
 
 `boxwood.backends() -> list[str]`
-:   The names of the prediction backends this CPU can run, fastest first: some of `"avx512_vbmi"`, `"avx512"`,
-    `"avx2"` (x86-64) or `"neon"` (64-bit ARM), and always `"scalar"`.
+:   The names of the backends available here: the CPU backends fastest first, some of `"avx512_vbmi"`,
+    `"avx512"`, `"avx2"` (x86-64) or `"neon"` (64-bit ARM), and always `"scalar"`; then `"cuda"` if boxwood was
+    built with CUDA and there is a CUDA device ([Run on a GPU](../how-to/gpu.md)). The first is the default;
+    `"cuda"` never is.
 
 `boxwood.bit_exact() -> bool`
 :   `True` unless boxwood was built with `BOXWOOD_FMA=ON`. Then the compiler may fuse multiply-adds, and results
