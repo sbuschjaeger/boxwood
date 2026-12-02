@@ -56,7 +56,8 @@ the first.
     serialized.
 
 `void set_threads(unsigned n)`
-:   Threads for the three prediction functions (default 1; 0 = one per hardware thread). `n > 1` starts `n - 1`
+:   Threads for the three prediction functions and for the fit, prune and update of a `RefinableEnsemble`
+    (default 1; 0 = one per hardware thread). `n > 1` starts `n - 1`
     worker threads that wait between calls (the calling thread is the n-th), so a call starts no thread. Copies of
     the ensemble share the workers until `set_threads` is called on one; a call that finds them busy with another
     call runs on its calling thread alone. Results do not depend on the number of threads. Not serialized.

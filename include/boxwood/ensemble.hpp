@@ -211,9 +211,11 @@ class ObliviousTreeEnsemble {
   /// available here.
   void set_backend(std::string_view name);
 
-  /// Use `n` threads for predict_margin, predict and leaf_index (1 by
-  /// default; 0 = one per hardware thread). Each thread takes a range of
-  /// 256-observation blocks; small inputs use fewer threads. n > 1 starts n - 1
+  /// Use `n` threads for predict_margin, predict and leaf_index, and for the
+  /// fit, prune and update of a RefinableEnsemble (1 by default; 0 = one per
+  /// hardware thread). Each thread takes a range of 256-observation blocks (a
+  /// fit: of 4,096-observation chunks); small inputs use fewer threads. The
+  /// results do not depend on the number of threads. n > 1 starts n - 1
   /// worker threads that wait between calls (the calling thread is the n-th),
   /// so a call starts no thread; copies of the ensemble share them until
   /// set_threads is called on one. A call that finds them busy with another

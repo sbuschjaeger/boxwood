@@ -72,6 +72,7 @@ FitData RefinableEnsemble::fit_data(const Batch& data, const Batch& holdout, dou
   d.lambda = lambda;
   d.sigma = sigma.value_or(m2 > 0.0 ? std::sqrt(m2 / weight_sum) : 1.0);
   d.stop = stop;
+  d.threads = FitThreads{pool_.get(), pool_ != nullptr ? threads_ : 1u};  // those of set_threads
   d.anchor.resize(d.total);
   for (size_t t = 0; t < T; ++t) {
     for (size_t j = tables_->leaf_begin[t]; j < tables_->leaf_begin[t + 1]; ++j) {

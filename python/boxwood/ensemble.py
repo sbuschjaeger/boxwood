@@ -721,11 +721,13 @@ class ObliviousTreeEnsemble:
         self._inner.set_backend(name)
 
     def set_threads(self, n: int) -> None:
-        """Choose how many threads ``predict``, ``predict_margin`` and
-        ``leaf_index`` use.
+        """Choose how many threads ``predict``, ``predict_margin``,
+        ``leaf_index``, ``fit``, ``prune`` and ``update`` use.
 
-        Each thread takes a range of 256-observation blocks; inputs of fewer than
-        1,024 observations per thread use fewer threads. The categorical columns of
+        A prediction gives each thread a range of 256-observation blocks; inputs of
+        fewer than 1,024 observations per thread use fewer threads. A fit sums over
+        the observations in chunks of 4,096, which the threads share; its result
+        is the same for every number of threads. The categorical columns of
         a DataFrame that pyarrow stores (``string[pyarrow]``) are converted on as many
         threads. The result does not depend on the number of threads. The choice is
         not part of the serialized model.

@@ -10,6 +10,7 @@
 
 #include "boxwood/refinable.hpp"
 #include "cuda/device.hpp"
+#include "thread_pool.hpp"
 
 namespace boxwood {
 
@@ -46,6 +47,42 @@ struct FitObservations {
   double weight_sum = 0.0;
 };
 
+/// The threads of a CPU fit: the ensemble's pool (null: one thread) and their number (see set_threads).
+struct FitThreads {
+  ThreadPool* pool = nullptr;
+  unsigned n = 1;
+};
+
+/// Calls f(item) for item = 0 .. n_items - 1, on up to the fit's threads, each taking a contiguous range. f must not
+/// throw. The work of an item must not depend on which thread runs it, so the results do not depend on the threads.
+template <class F>
+void for_each_item(const FitThreads& threads, size_t n_items, F f) {
+  const size_t parts = std::min<size_t>(threads.pool != nullptr ? threads.n : 1, n_items);
+  if (parts <= 1) {
+    for (size_t item = 0; item < n_items; ++item) f(item);
+    return;
+  }
+  struct Call {
+    const F& f;
+    size_t n_items, parts;
+  } call{f, n_items, parts};
+  threads.pool->run(
+      static_cast<unsigned>(parts),
+      [](void* ctx, unsigned part) {
+        const Call& c = *static_cast<const Call*>(ctx);
+        for (size_t item = c.n_items * part / c.parts; item < c.n_items * (part + 1) / c.parts; ++item) c.f(item);
+      },
+      &call);
+}
+
+/// The observations of a chunk of a CPU fit. A sum over the observations adds those of each chunk in order, then
+/// the chunks' sums in chunk order, so it depends on the number of observations only, not on the threads; a fit of
+/// at most one chunk adds in observation order.
+constexpr size_t fit_chunk = 4096;
+
+/// The chunks of n observations (at least one).
+inline size_t chunks_of(size_t n) { return std::max<size_t>(1, (n + fit_chunk - 1) / fit_chunk); }
+
 /// The fixed data of a fit. The parameters are one flat vector theta: the leaf
 /// values of all trees in `leaf_begin` order, then the n_outputs bias values. Everything
 /// is float64 and in the units of the fit (regression: divided by sigma).
@@ -60,6 +97,7 @@ struct FitData {
   StopRule stop;
   FitObservations train;
   FitObservations hold;  // n = 0: no holdout
+  FitThreads threads;
   // The observations on the CUDA device (the CUDA backend): the passes run there,
   // and train.leaf and hold.leaf are empty.
   std::shared_ptr<cuda::DeviceFit> device;
@@ -99,34 +137,101 @@ inline double penalty(const FitData& f, std::span<const double> theta) {
   return p;
 }
 
-/// One pass over the training observations with parameters `theta`.
+/// The first part of a pass for observations [i0, i1): the margins at theta, the loss and its derivatives (into g
+/// and h); returns the weighted loss sum. The arrays do not overlap, which lets the compiler keep the loads ahead.
+template <class Loss>
+inline double pass_chunk(const FitData& f, const double* __restrict theta, const uint8_t* __restrict leaf,
+                         const double* __restrict y, const double* __restrict w, double* __restrict g,
+                         double* __restrict h, size_t i0, size_t i1) {
+  const uint32_t K = f.n_outputs, T = f.n_trees;
+  const uint32_t* __restrict leaf_begin = f.leaf_begin;
+  double margin_small[8];
+  std::vector<double> margin_large(K > 8 ? K : 0);
+  double* margin = K > 8 ? margin_large.data() : margin_small;
+  double sum = 0.0;
+  for (size_t i = i0; i < i1; ++i) {
+    const uint8_t* x = leaf + i * T;
+    for (uint32_t k = 0; k < K; ++k) margin[k] = theta[f.total + k];
+    for (uint32_t t = 0; t < T; ++t) {
+      const double* lv = theta + leaf_begin[t] + static_cast<size_t>(x[t]) * K;
+      for (uint32_t k = 0; k < K; ++k) margin[k] += lv[k];
+    }
+    double l;
+    Loss::eval(margin, &y[i * K], K, l, &g[i * K], &h[i * K]);
+    sum += w[i] * l;
+  }
+  return sum;
+}
+
+/// One pass over the training observations with parameters `theta`. First the loss and its derivatives of every
+/// observation (in chunks, see fit_chunk), then the sums of the parameters: each thread takes a range of trees and
+/// goes through the observations' rows, so each parameter adds its observations in observation order.
 template <class Loss>
 inline PassSums pass(const FitData& f, std::span<const double> theta) {
-  const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
+  const uint32_t K = f.n_outputs, T = f.n_trees;
   const FitObservations& r = f.train;
+  const size_t n = r.n, chunks = chunks_of(n);
   PassSums out;
-  out.g.assign(f.total + n_outputs, 0.0);
-  out.h.assign(f.total + n_outputs, 0.0);
-  std::vector<double> margin(n_outputs), g(n_outputs), h(n_outputs);
-  for (size_t i = 0; i < r.n; ++i) {
-    margin_from_theta(f, &r.leaf[i * T], theta.data(), margin.data());
-    double l;
-    Loss::eval(margin.data(), &r.y[i * n_outputs], n_outputs, l, g.data(), h.data());
-    const double s = r.weight[i];
-    out.loss += s * l;
-    for (uint32_t t = 0; t < T; ++t) {
-      const size_t base = f.leaf_begin[t] + static_cast<size_t>(r.leaf[i * T + t]) * n_outputs;
-      for (uint32_t k = 0; k < n_outputs; ++k) {
-        out.g[base + k] += s * g[k];
-        out.h[base + k] += s * h[k];
+  out.g.assign(f.total + K, 0.0);
+  out.h.assign(f.total + K, 0.0);
+  out.weight_sum = r.weight_sum;
+  if (f.threads.pool == nullptr || f.threads.n <= 1) {
+    // One thread: one go per observation (its loss, then its sums), with the loss added per chunk as with threads,
+    // so the bits are those of any number of threads.
+    std::vector<double> margin(K), g(K), h(K);
+    for (size_t c = 0; c < chunks; ++c) {
+      double sum = 0.0;
+      for (size_t i = c * fit_chunk; i < std::min(n, (c + 1) * fit_chunk); ++i) {
+        margin_from_theta(f, &r.leaf[i * T], theta.data(), margin.data());
+        double l;
+        Loss::eval(margin.data(), &r.y[i * K], K, l, g.data(), h.data());
+        const double s = r.weight[i];
+        sum += s * l;
+        for (uint32_t t = 0; t < T; ++t) {
+          const size_t base = f.leaf_begin[t] + static_cast<size_t>(r.leaf[i * T + t]) * K;
+          for (uint32_t k = 0; k < K; ++k) {
+            out.g[base + k] += s * g[k];
+            out.h[base + k] += s * h[k];
+          }
+        }
+        for (uint32_t k = 0; k < K; ++k) {
+          out.g[f.total + k] += s * g[k];
+          out.h[f.total + k] += s * h[k];
+        }
+      }
+      out.loss += sum;
+    }
+    return out;
+  }
+  std::vector<double> g(n * K), h(n * K), chunk_loss(chunks, 0.0);
+  for_each_item(f.threads, chunks, [&](size_t c) {
+    chunk_loss[c] = pass_chunk<Loss>(f, theta.data(), r.leaf.data(), r.y.data(), r.weight.data(), g.data(), h.data(),
+                                     c * fit_chunk, std::min(n, (c + 1) * fit_chunk));
+  });
+  for (const double l : chunk_loss) out.loss += l;
+  const size_t parts = std::min<size_t>(f.threads.pool != nullptr ? f.threads.n : 1, size_t{T} + 1);
+  for_each_item(f.threads, parts, [&](size_t part) {
+    const size_t t0 = (size_t{T} + 1) * part / parts, t1 = (size_t{T} + 1) * (part + 1) / parts;  // T: the bias
+    const size_t trees_end = std::min<size_t>(t1, T);
+    const bool bias = t1 > T;
+    for (size_t i = 0; i < n; ++i) {
+      const double s = r.weight[i];
+      const uint8_t* row = &r.leaf[i * T];
+      for (size_t t = t0; t < trees_end; ++t) {
+        const size_t base = f.leaf_begin[t] + static_cast<size_t>(row[t]) * K;
+        for (uint32_t k = 0; k < K; ++k) {
+          out.g[base + k] += s * g[i * K + k];
+          out.h[base + k] += s * h[i * K + k];
+        }
+      }
+      if (bias) {
+        for (uint32_t k = 0; k < K; ++k) {
+          out.g[f.total + k] += s * g[i * K + k];
+          out.h[f.total + k] += s * h[i * K + k];
+        }
       }
     }
-    for (uint32_t k = 0; k < n_outputs; ++k) {
-      out.g[f.total + k] += s * g[k];
-      out.h[f.total + k] += s * h[k];
-    }
-  }
-  out.weight_sum = r.weight_sum;
+  });
   return out;
 }
 

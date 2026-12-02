@@ -537,3 +537,31 @@ def test_path_in_parallel_gives_the_same_result(trained, optimizer):
     assert par.to_bytes() == one.to_bytes()
     assert par.fit_report_["path"] == one.fit_report_["path"]
     assert par.fit_report_["lambda"] == one.fit_report_["lambda"]
+
+
+@pytest.mark.parametrize("loss", ["RMSE", "Logloss", "MultiClass"])
+def test_threads_give_the_same_bits(loss):
+    """A CPU fit of more than one 4,096-observation chunk: the same bytes with 1 and 3 threads, for each optimizer,
+    for prune and for update."""
+    from catboost import CatBoostClassifier, CatBoostRegressor
+
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(9_000, 6)).astype(np.float32)
+    s = X[:, 0] + X[:, 1] ** 2 + rng.normal(scale=0.3, size=len(X))
+    y = {"RMSE": s, "Logloss": (s > 1).astype(float), "MultiClass": np.digitize(s, [0, 1, 2]).astype(float)}[loss]
+    cls = CatBoostRegressor if loss == "RMSE" else CatBoostClassifier
+    model = cls(iterations=30, depth=4, loss_function=loss, verbose=0, random_seed=0, thread_count=1).fit(X[:1000], y[:1000])
+    calls = [
+        lambda e: e.fit(X, y, strategy="fixed", lam=1e-2, optimizer="tree_newton", max_iter=4, tol=-1),
+        lambda e: e.fit(X, y, strategy="fixed", lam=1e-2, optimizer="adam", max_iter=4, tol=-1),
+        lambda e: e.fit(X, y, strategy="fixed", lam=1e-2, optimizer="gradient_descent", max_iter=3, tol=-1),
+        lambda e: e.prune(X, y, split_budget=60, strategy="fixed", lam=1e-2, max_iter=3),
+        lambda e: e.update(X, y, steps=2, lam=1e-2),
+    ]
+    for call in calls:
+        results = []
+        for threads in (1, 3):
+            ens = bw.ObliviousTreeEnsemble.from_catboost(model)
+            ens.set_threads(threads)
+            results.append(call(ens).to_bytes())
+        assert results[0] == results[1]
