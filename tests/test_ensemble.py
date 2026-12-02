@@ -456,3 +456,29 @@ def test_arrow_string_columns(tmp_path):
         ensemble._PARALLEL_FACTORIZE_FROM = threshold
     assert ensemble._arrow_backed(arrow["c1"]) and ensemble._arrow_backed(arrow["c2"])
     assert not ensemble._arrow_backed(Xt["c1"])
+
+
+@pytest.mark.parametrize("loss", ["RMSE", "Logloss", "MultiClass"])
+def test_sum_models(tmp_path, loss):
+    """The output of catboost.sum_models (no model_info.params; the loss as a JSON string) imports and predicts the
+    summed model's margins, also with categorical features."""
+    from catboost import CatBoost, Pool, sum_models
+
+    X, y = make_data(n=1500)
+    if loss == "MultiClass":
+        y = (X["c3"].astype(int) % 3).to_numpy()
+    elif loss == "RMSE":
+        y = y + X["a"].to_numpy()
+    models = [CatBoost(dict(loss_function=loss, iterations=15, depth=4, random_seed=seed, verbose=0,
+                            allow_writing_files=False, thread_count=1)).fit(X, y, cat_features=["c1", "c2", "c3", "c4"])
+              for seed in (0, 1)]
+    try:
+        summed = sum_models(models, weights=[0.5, 1.5])
+    except Exception as e:  # pragma: no cover - depends on the CatBoost version
+        pytest.skip(f"this CatBoost cannot sum these models: {e}")
+    ote = bw.ObliviousTreeEnsemble.from_catboost(summed)
+    Xt = with_unseen(X)
+    want = np.asarray(summed.predict(Pool(Xt, cat_features=["c1", "c2", "c3", "c4"]),
+                                     prediction_type="RawFormulaVal")).reshape(len(Xt), -1)
+    got = ote.predict_margin(Xt)
+    assert np.max(np.abs(got - want) / np.maximum(1.0, np.abs(want))) <= 1e-5

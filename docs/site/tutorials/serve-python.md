@@ -39,6 +39,8 @@ ways, and both give the same ensemble:
 - `from_catboost_json(text)` reads the JSON text of `save_model(path, format="json")`.
 - `from_catboost(model)` takes a CatBoost model in memory.
 
+Models combined with `catboost.sum_models` import the same way.
+
 If the model has a categorical feature, pass the training pool to `save_model`
 (`model.save_model(path, format="json", pool=train_pool)`). The JSON then holds CatBoost's hash table of the
 categories, which the CTR features need. `info()` describes the imported model: its task, numbers of trees,

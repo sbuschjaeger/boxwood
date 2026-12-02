@@ -122,13 +122,27 @@ std::vector<ProjElem> projection_elems(const Json& ctr, uint32_t n_numeric, uint
   return elems;
 }
 
+/// The name of the model's loss function. A trained model has it in model_info.params; a model of
+/// catboost.sum_models has no params, but model_info.loss_function, a string that holds the JSON of the loss, and
+/// the params of its summands (model0:params, ...).
+std::string loss_name(const Json& model_info) {
+  if (const Json* params = model_info.find("params")) return params->at("loss_function").at("type").as_string();
+  if (const Json* loss = model_info.find("loss_function")) {
+    if (loss->type == Json::Type::string) return parse_json(loss->as_string()).at("type").as_string();
+    return loss->at("type").as_string();
+  }
+  if (const Json* params = model_info.find("model0:params")) return params->at("loss_function").at("type").as_string();
+  BW_CHECK(false, "the model has no loss function (model_info.params.loss_function)");
+  return {};
+}
+
 }  // namespace
 
 ObliviousTreeEnsemble ObliviousTreeEnsemble::from_catboost_json(std::string_view json) {
   const Json root = parse_json(json);
   ObliviousTreeEnsemble ensemble;
 
-  const std::string& loss = root.at("model_info").at("params").at("loss_function").at("type").as_string();
+  const std::string loss = loss_name(root.at("model_info"));
   if (loss == "RMSE") {
     ensemble.task_ = Task::regression;
   } else if (loss == "Logloss" || loss == "CrossEntropy") {
