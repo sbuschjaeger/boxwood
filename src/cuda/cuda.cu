@@ -826,7 +826,7 @@ __global__ void accept_step_kernel(Task task, size_t n, uint32_t n_outputs, cons
 /// observations adds them in observation order into its own histogram of 2 * bins values (shared memory, or with
 /// shared = false its part of `partial`), which it writes to partial[blockIdx.x * 2 * bins ...]. With one output,
 /// each lane loads the products of its observation first and the warp passes them on in registers, so the serial
-/// additions do not wait for memory.
+/// additions do not wait for memory; with up to 32 outputs, lane k adds output k.
 template <bool shared>
 __global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint32_t bins,
                                 const uint8_t* __restrict__ block_leaf, const double* __restrict__ w,
@@ -853,6 +853,22 @@ __global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint
         if (lane == 0) {
           hist[2 * slot] += gj;
           hist[2 * slot + 1] += hj;
+        }
+      }
+      __syncwarp();
+      continue;
+    }
+    if (K <= 32) {
+      // Lane k adds output k of every observation: the bins slot + k are its own, so the lanes need no barrier
+      // between the observations, and the loads of the next observations can start early.
+#pragma unroll 8
+      for (unsigned j = 0; j < count; ++j) {
+        const uint32_t slot = __shfl_sync(0xffffffffu, my_slot, j);
+        const double wj = __shfl_sync(0xffffffffu, my_w, j);
+        if (lane < K) {
+          const size_t at = (base + j) * K + lane;
+          hist[2 * (slot + lane)] += wj * g[at];
+          hist[2 * (slot + lane) + 1] += wj * h[at];
         }
       }
       __syncwarp();
