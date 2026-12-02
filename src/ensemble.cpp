@@ -124,6 +124,7 @@ struct ThreadBuffers {
   std::vector<double> margins;
   std::vector<uint8_t> leaves;
   std::vector<int32_t> sums;
+  std::vector<uint32_t> cat_codes;
 
   /// Grows the buffers to what a block of the model `view` needs.
   void fit(const OteView& view) {
@@ -138,6 +139,7 @@ struct ThreadBuffers {
     grow(margins, size_t{64} * view.n_outputs);
     grow(leaves, (size_t{view.n_trees} + 7) / 8 * 8);
     grow(sums, block_size * view.n_outputs);
+    grow(cat_codes, block_size * view.n_categorical);
   }
 
   BlockScratch scratch() {
@@ -158,7 +160,52 @@ struct ThreadBuffers {
 struct WorkspaceBuffers {
   std::vector<std::vector<int32_t>> dict_hash;  // per categorical column of a dictionary-encoded batch
   std::vector<ThreadBuffers> threads;           // one per thread of a call
+  // The CTR tables of a dictionary-encoded call looked up by combination (see CtrCombinations).
+  std::vector<const int32_t*> dict_hash_ptr;
+  std::vector<std::vector<uint32_t>> combination_slots;  // per table
+  std::vector<const uint32_t*> combination_slot_ptr;     // per table, null: by hash
+  std::vector<uint32_t> combination_stride;              // per projection element
 };
+
+namespace {
+
+/// A table is looked up by combination if its projection has at most this share of the call's observations as
+/// combinations (each costs a hash and a probe once, instead of every observation of the call).
+constexpr size_t combinations_per_observation_divisor = 4;
+/// ... and at most this many combinations.
+constexpr size_t max_combinations = size_t{1} << 22;
+/// A smaller call keeps the lookup by hash: finding the combinations costs more than it saves.
+constexpr size_t min_combination_call = 2048;
+
+/// For a dictionary-encoded batch: the tables whose projections have few combinations of values get the slot of
+/// every combination (see CtrCombinations). Returns whether any table does.
+bool prepare_combinations(const OteView& view, const Batch& batch, WorkspaceBuffers& buffers) {
+  const uint32_t n_elements = view.proj_elem_begin[view.n_projections];
+  grow(buffers.combination_stride, n_elements);
+  grow(buffers.combination_slots, view.n_tables);
+  buffers.combination_slot_ptr.assign(view.n_tables, nullptr);
+  buffers.dict_hash_ptr.clear();
+  for (const std::vector<int32_t>& h : buffers.dict_hash) buffers.dict_hash_ptr.push_back(h.data());
+  bool any = false;
+  for (uint32_t q = 0; q < view.n_tables; ++q) {
+    const uint32_t p = view.table_projection[q];
+    size_t count = 1;
+    for (uint32_t e = view.proj_elem_begin[p]; e < view.proj_elem_begin[p + 1] && count <= max_combinations; ++e) {
+      buffers.combination_stride[e] = static_cast<uint32_t>(count);
+      count *= view.elem_kind[e] == 0 ? std::max<size_t>(batch.categorical[view.elem_column[e]].size(), 1) : 2;
+    }
+    if (count > max_combinations || count * combinations_per_observation_divisor > batch.n) continue;
+    std::vector<uint32_t>& slots = buffers.combination_slots[q];
+    grow(slots, count);
+    scalar::ctr_combination_slots(view, q, buffers.dict_hash_ptr.data(), buffers.combination_stride.data(), count,
+                                  slots.data());
+    buffers.combination_slot_ptr[q] = slots.data();
+    any = true;
+  }
+  return any;
+}
+
+}  // namespace
 
 Workspace::Workspace() : buffers_(std::make_unique<WorkspaceBuffers>()) {}
 Workspace::~Workspace() = default;
@@ -235,13 +282,19 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out,
   BW_CHECK(out.size() == batch.n * out_per_obs, "output size does not match the number of observations");
   const Backend& backend = backend_ != nullptr && !backend_->device ? *backend_ : best_backend();
   const OteView view = kernel_view();
+  const bool combinations =
+      dict && view.n_tables > 0 && batch.n >= min_combination_call && prepare_combinations(view, batch, buffers);
   // Observations are encoded in blocks of kBlockSize, so the codes stay in cache for the
   // kernel. Each block writes only its own observations of the output, so threads can
   // take contiguous ranges of blocks, each with its own buffers.
   const auto run = [&](size_t thread, size_t block_begin, size_t block_end) {
     ThreadBuffers& thread_buffers = buffers.threads[thread];
     thread_buffers.fit(view);
-    const BlockScratch scratch = thread_buffers.scratch();
+    BlockScratch scratch = thread_buffers.scratch();
+    if (combinations) {
+      scratch.cat_codes = thread_buffers.cat_codes.data();
+      scratch.combinations = CtrCombinations{buffers.combination_slot_ptr.data(), buffers.combination_stride.data()};
+    }
     T* out_pad = thread_buffers.out_pad<T>().data();
     for (size_t i0 = block_begin * block_size; i0 < std::min(batch.n, block_end * block_size); i0 += block_size) {
       const size_t n_real = std::min(block_size, batch.n - i0);
@@ -267,6 +320,13 @@ void ObliviousTreeEnsemble::for_each_block(const Batch& batch, std::span<T> out,
         for (size_t i = 0; i < n_real; ++i) {
           hashes[i * n_categorical_ + c] = dict ? buffers.dict_hash[c][batch.categorical_codes[c][i0 + i]]
                                                 : static_cast<int32_t>(cat_hash(batch.categorical[c][i0 + i]));
+        }
+      }
+      if (combinations) {  // the dictionary codes too (padding observations get code 0)
+        uint32_t* codes = thread_buffers.cat_codes.data();
+        std::fill(codes, codes + n_obs * n_categorical_, 0u);
+        for (size_t c = 0; c < n_categorical_; ++c) {
+          for (size_t i = 0; i < n_real; ++i) codes[i * n_categorical_ + c] = batch.categorical_codes[c][i0 + i];
         }
       }
       backend.encode(view, block_rows, hashes, n_obs, scratch, thread_buffers.codes.data());

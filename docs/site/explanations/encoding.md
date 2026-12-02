@@ -82,3 +82,13 @@ its exit for about one observation in eight). With AVX-512 VBMI, the codes of 64
 slot codes of a table of up to 256 slots, which most tables are. Gathering the keys with AVX-512 or AVX2
 gathers was slower than scalar loads on Zen 5. On the categorical benchmark model (4 categorical columns, 651
 CTR features over 528 tables) this is 2.4–3.1× faster than CatBoost on one thread.
+
+**Lookup by combination.** Most tables are small, so a probe costs about a nanosecond; the cost is the number of
+probes, one per observation and table. But with few category values, a projection has few distinct keys: two
+columns of 20 values give at most 400. So a dictionary-encoded call of at least 2,048 observations first takes
+each table whose projection has at most a quarter as many combinations as the call has observations, and
+hashes and probes every combination of its parts' values once (a category part takes the column's dictionary
+code, a border or value test its bit). Each observation then only adds up its combination's index, one pass per
+part, and reads the slot. The keys are the same, so the codes are too; tables with more combinations go by hash
+as above. On the benchmark model with 50,000 observations this took a call from 61 ms to 43 ms on one thread
+(AVX2), and from 8.2 ms to 6.6 ms on eight.

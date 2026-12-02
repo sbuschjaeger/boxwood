@@ -84,6 +84,34 @@ void ctr_slots(const OteView& view, uint32_t q, const uint64_t* hash, size_t n_o
   }
 }
 
+void ctr_combination_slots(const OteView& view, uint32_t q, const int32_t* const* dict_hash, const uint32_t* stride,
+                           size_t n_combinations, uint32_t* slots) {
+  const uint32_t p = view.table_projection[q];
+  const uint32_t first = view.proj_elem_begin[p], last = view.proj_elem_begin[p + 1];
+  uint64_t keys[block_size];
+  for (size_t c0 = 0; c0 < n_combinations; c0 += block_size) {
+    const size_t n = std::min(block_size, n_combinations - c0);
+    for (size_t j = 0; j < n; ++j) {
+      // The values of the elements from the index: the elements are mixed in order, so the strides grow with the
+      // element (the first element's value is index % range_0, and so on).
+      size_t rest = c0 + j;
+      uint64_t key = 0;
+      for (uint32_t e = first; e < last; ++e) {
+        const size_t range = (e + 1 < last ? stride[e + 1] : n_combinations) / stride[e];
+        const size_t value = rest % range;
+        rest /= range;
+        const uint64_t v =
+            view.elem_kind[e] == 0
+                ? static_cast<uint64_t>(static_cast<int64_t>(dict_hash[view.elem_column[e]][value]))  // sign-extended
+                : value;
+        key = mix * key + mix2 * v;
+      }
+      keys[j] = key;
+    }
+    ctr_slots(view, q, keys, n, slots + c0);
+  }
+}
+
 void ctr_codes_tail(const OteView& view, uint32_t q, const uint32_t* slot, size_t n_obs, size_t i0, uint8_t* codes) {
   for (uint32_t c = view.table_ctr_begin[q]; c < view.table_ctr_begin[q + 1]; ++c) {
     const uint32_t r = view.table_ctrs[c];
@@ -118,14 +146,57 @@ void encode_categorical(const OteView& view, const float* rows, const int32_t* c
   // after the prefix it shares with the one before (see table_order).
   uint64_t* level = scratch.level;
   std::fill(level, level + (size_t{view.max_projection} + 1) * n_obs, uint64_t{0});
+  // `valid`: how many of the levels hold the hashes of the current table's first elements. A table looked up by
+  // combination computes no levels, so the next table shares its prefix with the last table that did.
+  uint32_t valid = 0;
+  const CtrCombinations& combinations = scratch.combinations;
   for (uint32_t j = 0; j < view.n_tables; ++j) {
     const uint32_t q = view.table_order[j];
     const uint32_t p = view.table_projection[q];
     const uint32_t first = view.proj_elem_begin[p];
     const uint32_t size = view.proj_elem_begin[p + 1] - first;
-    for (uint32_t d = view.table_shared[j]; d < size; ++d) {
+    valid = std::min(valid, view.table_shared[j]);
+    if (combinations.slots != nullptr && combinations.slots[q] != nullptr) {
+      // The index of each observation's combination (see CtrCombinations), one pass over the observations per
+      // element, then its slot.
+      uint32_t index[block_size];
+      std::fill(index, index + n_obs, 0u);
+      for (uint32_t e = first; e < first + size; ++e) {
+        const uint32_t col = view.elem_column[e];
+        const uint32_t stride = combinations.stride[e];
+        switch (view.elem_kind[e]) {
+          case 0: {
+            const uint32_t* c = scratch.cat_codes + col;
+            for (size_t i = 0; i < n_obs; ++i) index[i] += c[i * view.n_categorical] * stride;
+            break;
+          }
+          case 1: {
+            const float border = view.elem_border[e];
+            const bool nan_high = view.elem_nan_high[e] != 0;
+            for (size_t i = 0; i < n_obs; ++i) {
+              const float x = rows[i * view.n_numeric + col];
+              index[i] += (nan_high ? !(x <= border) : x > border) ? stride : 0u;
+            }
+            break;
+          }
+          default: {
+            const int32_t value = view.elem_value[e];
+            for (size_t i = 0; i < n_obs; ++i)
+              index[i] += cat_hashes[i * view.n_categorical + col] == value ? stride : 0u;
+            break;
+          }
+        }
+      }
+      uint32_t slot[block_size];
+      const uint32_t* slots = combinations.slots[q];
+      for (size_t i = 0; i < n_obs; ++i) slot[i] = slots[index[i]];
+      ctr_codes_tail(view, q, slot, n_obs, 0, codes);
+      continue;
+    }
+    for (uint32_t d = valid; d < size; ++d) {
       mix_element(view, rows, cat_hashes, n_obs, first + d, level + d * n_obs, level + (d + 1) * n_obs);
     }
+    valid = size;
     lookup(view, q, level + size * n_obs, n_obs, codes);
   }
 }

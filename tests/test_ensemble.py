@@ -388,6 +388,21 @@ def test_categorical_small_batches(tmp_path):
     assert np.array_equal(ote.predict_margin(nullable), full)
 
 
+def test_ctr_lookup_by_combination(tmp_path):
+    """A large dictionary-encoded batch looks the CTR tables up by combination of the dictionary codes (and
+    numeric-border bits); its margins are those of the same observations in small batches, which hash every key."""
+    X, y = make_data(n=4000)
+    _, model = train_save(tmp_path, X, y, "combinations", loss_function="Logloss", max_ctr_complexity=4)
+    ote = bw.ObliviousTreeEnsemble.from_catboost(model)
+    Xt = pd.concat([X, with_unseen(X)], ignore_index=True)
+    full = ote.predict_margin(Xt)
+    parts = np.vstack([ote.predict_margin(Xt[i:i + 100]) for i in range(0, len(Xt), 100)])  # below 256: no dictionary
+    np.testing.assert_array_equal(full, parts)
+    for backend in bw.backends():
+        ote.set_backend(backend)
+        np.testing.assert_array_equal(ote.predict_margin(Xt), full)
+
+
 def test_category_strings():
     assert bw.category_strings([1, "a", None, np.nan, pd.NA, 2.5]) == [
         "1", "a", "nan", "nan", "nan", "2.5",

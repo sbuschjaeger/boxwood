@@ -144,6 +144,16 @@ constexpr size_t block_size = 256;
 /// The scratch memory of the kernels whose size depends on the model, owned by
 /// the caller (the ensemble's Workspace), so the kernels allocate nothing. The
 /// buffers carry nothing from one call to the next.
+/// The CTR tables of a call that are looked up by combination (see encode_categorical): for a dictionary-encoded
+/// batch whose categories have few values, a projection has few distinct keys, so the call finds the table slot
+/// of each combination of its elements' values once. The variables of table q are its projection's elements, in
+/// order: a category element (kind 0) takes the dictionary code of its column, a numeric border (kind 1) and a
+/// category value (kind 2) take their bit; the combination index is the sum of value * stride.
+struct CtrCombinations {
+  const uint32_t* const* slots = nullptr;  // Q: the slot of every combination; null: the table goes by hash
+  const uint32_t* stride = nullptr;        // per projection element, in the elements' order (proj_elem_begin)
+};
+
 struct BlockScratch {
   uint64_t* level = nullptr;  // (max_projection + 1) * kBlockSize: the projection hashes (encode_categorical)
   uint8_t* conds =
@@ -152,6 +162,10 @@ struct BlockScratch {
   double* margins = nullptr;  // 64 * K: the margins of one vector group (SIMD accumulate)
   uint8_t* leaves = nullptr;  // n_trees rounded up to 8: the leaf indices of one observation (leaves_one)
   int32_t* sums = nullptr;    // kBlockSize * K: the int8 block sums of accumulate_tail
+  // With combinations.slots: the dictionary codes of the block's observations (observations x n_categorical; 0
+  // for padding observations), and the tables to look up by combination.
+  const uint32_t* cat_codes = nullptr;
+  CtrCombinations combinations = {};
 };
 
 /// Int8 leaves are summed in blocks of this many consecutive trees (the last
@@ -211,6 +225,13 @@ void encode(const OteView& view, const float* rows, const int32_t* cat_hashes, s
 /// of `n_obs` observations, where hash[i] is observation i's hash of the table's projection.
 /// A key that is not in the table gets a free slot (the default code).
 void ctr_slots(const OteView& view, uint32_t q, const uint64_t* hash, size_t n_obs, uint32_t* slot);
+
+/// The slot of table q for every combination of the values of its projection's elements (see CtrCombinations):
+/// slots[index] for the n_combinations indices, with dict_hash[c] the hashes of the dictionary of categorical
+/// column c. The keys are hashed and probed as encode_categorical does, so a combination gets the slot of every
+/// observation with those values.
+void ctr_combination_slots(const OteView& view, uint32_t q, const int32_t* const* dict_hash, const uint32_t* stride,
+                           size_t n_combinations, uint32_t* slots);
 
 /// Writes the code of every CTR of table q (see OteView::table_ctrs) for observations
 /// [i0, n_obs) of a block, from the observations' slots (ctr_slots).
