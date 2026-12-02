@@ -163,6 +163,7 @@ class NewtonPasses {
     h_.resize(n * K);
     trial_g_.resize(n * K);
     trial_h_.resize(n * K);
+    if constexpr (Loss::line_search) trial_margin_.resize(n * K);
     chunk_loss_.resize(chunks_);
     for_each_item(f.threads, chunks_, [&](size_t c) {
       start_margins(f, theta.data(), f.train.leaf.data(), margin_.data(), c * fit_chunk,
@@ -253,7 +254,8 @@ class NewtonPasses {
     }
   }
 
-  /// Mean weighted loss with the margins moved by c * step[slot[i] + k]; its derivatives become the trial ones.
+  /// Mean weighted loss with the margins moved by c * step[slot[i] + k]; those margins and their derivatives become
+  /// the trial ones (with a line search; without one, the margins stay in a chunk buffer).
   double data_loss(const std::vector<double>& step, double c) {
     const uint32_t K = f_.n_outputs;
     const FitObservations& r = f_.train;
@@ -264,10 +266,11 @@ class NewtonPasses {
     const uint32_t* slot = slot_.data();
     double* tg = trial_g_.data();
     double* th = trial_h_.data();
-    for_each_item(f_.threads, chunks_, [&, margin, st, y, w, slot, tg, th](size_t chunk) {
+    double* trial = Loss::line_search ? trial_margin_.data() : nullptr;
+    for_each_item(f_.threads, chunks_, [&, margin, st, y, w, slot, tg, th, trial](size_t chunk) {
       ChunkBuffers& b = chunk_buffers(K);
       const size_t i0 = chunk * fit_chunk, i1 = std::min(r.n, (chunk + 1) * fit_chunk);
-      double* trial_margin = b.margin.data();
+      double* trial_margin = trial != nullptr ? trial + i0 * K : b.margin.data();
       for (size_t i = i0; i < i1; ++i) {
         for (uint32_t k = 0; k < K; ++k) trial_margin[(i - i0) * K + k] = margin[i * K + k] + c * st[slot[i] + k];
       }
@@ -299,8 +302,16 @@ class NewtonPasses {
   }
 
   /// Moves the margins by c * step[slot[i] + k] (none for c = 0) and makes the trial derivatives the current ones.
+  /// After data_loss(step, c) with a line search, the trial margins are those margins already: they become the
+  /// current ones (the same values, so the same bits, without another pass).
   void accept(const std::vector<double>& step, double c) {
     const uint32_t K = f_.n_outputs;
+    if constexpr (Loss::line_search) {
+      if (c != 0.0) margin_.swap(trial_margin_);
+      g_.swap(trial_g_);
+      h_.swap(trial_h_);
+      return;
+    }
     if (c != 0.0) {
       double* margin = margin_.data();
       const double* st = step.data();
@@ -373,6 +384,7 @@ class NewtonPasses {
   // F: the margins; g, h: the loss derivatives at F. trial_g, trial_h: the derivatives at the margins of the last
   // data_loss call.
   std::vector<double> margin_, g_, h_, trial_g_, trial_h_;
+  std::vector<double> trial_margin_;  // with a line search: the margins of the last data_loss call
   std::vector<double> chunk_loss_, chunk_grad_, chunk_curv_;  // per chunk
   std::vector<uint32_t> slot_;
   std::vector<double> weight_sums_;
