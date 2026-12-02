@@ -55,6 +55,14 @@ over the trees (and the bias), keeping the margins of all observations up to dat
 coordinate descent sweep. For the logistic and softmax losses the step is halved while it increases \(J\) (at
 most 10 times).
 
+**Memory access.** The leaf indices of a fit are stored observation by observation, one byte per tree. A tree's
+step reads the leaf of every observation in that tree, so for a fit of at least 256 observations with more than
+one sweep, TreeNewton first copies the indices tree by tree: each step then reads one contiguous run of bytes. The
+copy costs one more byte per observation and tree while the fit runs. For the squared loss, which takes every
+full step, the move of the margins and the loss at the new margins are one pass over the observations. Neither
+changes a result: on 65,536 observations of a 384-tree regression model, 10 sweeps took 0.44 s instead of 1.37 s,
+with the same model bytes.
+
 ## Adam and gradient descent
 
 `adam` (with the usual \(\beta_1 = 0.9\), \(\beta_2 = 0.999\)) and `gradient_descent` (with backtracking) take

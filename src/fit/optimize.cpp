@@ -133,6 +133,9 @@ double hold_for_stop(const FitData& f, std::span<const double> theta) {
 
 /// The per-observation part of TreeNewton on the CPU, one block at a time: the margins of all observations and the
 /// loss derivatives at them, the gradient and curvature sums of a block, the loss of a trial step and its acceptance.
+/// From this many observations, a fit of several sweeps copies the leaf indices tree-major (see NewtonPasses).
+constexpr size_t min_transposed = 256;
+
 template <class Loss>
 class NewtonPasses {
  public:
@@ -146,6 +149,20 @@ class NewtonPasses {
     trial_g_.resize(n * K);
     trial_h_.resize(n * K);
     for (size_t i = 0; i < n; ++i) margin_from_theta(f, &f.train.leaf[i * T], theta.data(), &margin_[i * K]);
+    // A fit of several sweeps over enough observations reads the leaf indices tree by tree many times: a copy in
+    // tree-major order (leaf_by_tree_[t * n + i]) makes those reads contiguous instead of strided by T. Built in
+    // tiles, so both arrays stay in cache while it is copied.
+    if (n >= min_transposed && f.stop.max_iter > 1 && T > 0) {
+      constexpr size_t tile = 64;
+      leaf_by_tree_.resize(n * T);
+      for (size_t i0 = 0; i0 < n; i0 += tile) {
+        for (size_t t0 = 0; t0 < T; t0 += tile) {
+          for (size_t t = t0; t < std::min<size_t>(t0 + tile, T); ++t) {
+            for (size_t i = i0; i < std::min(i0 + tile, n); ++i) leaf_by_tree_[t * n + i] = f.train.leaf[i * T + t];
+          }
+        }
+      }
+    }
     // The offset of every observation's leaf in the current block (0 for the bias), gathered once per block: the
     // strided bytes leaf[i * T + b] are read once instead of in every pass over the block.
     slot_.assign(n, 0);
@@ -164,7 +181,15 @@ class NewtonPasses {
   /// Makes block b (b = n_trees: the bias) the current one.
   void begin_block(uint32_t b) {
     const uint32_t T = f_.n_trees;
-    for (size_t i = 0; i < f_.train.n; ++i) slot_[i] = b == T ? 0 : uint32_t{f_.train.leaf[i * T + b]} * f_.n_outputs;
+    const size_t n = f_.train.n;
+    if (b == T) {
+      std::fill(slot_.begin(), slot_.end(), 0u);
+    } else if (!leaf_by_tree_.empty()) {
+      const uint8_t* leaf = leaf_by_tree_.data() + size_t{b} * n;
+      for (size_t i = 0; i < n; ++i) slot_[i] = uint32_t{leaf[i]} * f_.n_outputs;
+    } else {
+      for (size_t i = 0; i < n; ++i) slot_[i] = uint32_t{f_.train.leaf[i * T + b]} * f_.n_outputs;
+    }
   }
 
   /// The sums of weight * g and weight * h of the parameters [off, off + len) of the current block.
@@ -202,6 +227,22 @@ class NewtonPasses {
     return sum / r.weight_sum;
   }
 
+  /// The full step of a loss without a line search (squared loss, one output): moves the margins by step[slot[i]]
+  /// and computes the loss and its derivative there in the same pass. The same operations as data_loss(step, 1.0)
+  /// followed by accept(step, 1.0), so the same bits, with one pass over the observations instead of two.
+  double full_step(const std::vector<double>& step) {
+    static_assert(!Loss::line_search && Loss::unit_curvature, "for the squared loss");
+    const FitObservations& r = f_.train;
+    double sum = 0.0;
+    for (size_t i = 0; i < r.n; ++i) {
+      margin_[i] += 1.0 * step[slot_[i]];
+      const double d = margin_[i] - r.y[i];
+      g_[i] = d;
+      sum += r.weight[i] * (0.5 * d * d);
+    }
+    return sum / r.weight_sum;
+  }
+
   /// Moves the margins by c * step[slot[i] + k] (none for c = 0) and makes the trial derivatives the current ones.
   void accept(const std::vector<double>& step, double c) {
     const uint32_t K = f_.n_outputs;
@@ -221,6 +262,7 @@ class NewtonPasses {
   std::vector<double> margin_, trial_margin_, g_, h_, trial_g_, trial_h_;
   std::vector<uint32_t> slot_;
   std::vector<double> weight_sums_;
+  std::vector<uint8_t> leaf_by_tree_;  // the leaf indices tree-major, for fits of several sweeps (or empty)
 };
 
 /// TreeNewton on the device: the same steps as tree_newton, with every sweep on the device (see
@@ -278,6 +320,20 @@ RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
         const double Gj = grad[j] / weight_sum + lam * (is_bias ? 0.0 : theta[off + j] - f.anchor[off + j]);
         const double Hj = curv[j] / weight_sum + lam;
         step[j] = Hj != 0.0 ? -Gj / Hj : 0.0;
+      }
+      if constexpr (!Loss::line_search) {
+        // The squared loss takes every full step (one output: regression).
+        const double data_c = passes.full_step(step);
+        double pen_c = pen;
+        for (size_t j = 0; is_bias == false && j < len; ++j) {
+          const double d0 = theta[off + j] - f.anchor[off + j];
+          const double d1 = d0 + 1.0 * step[j];
+          pen_c += 0.5 * lam * (d1 * d1 - d0 * d0);
+        }
+        for (size_t j = 0; j < len; ++j) theta[off + j] += 1.0 * step[j];
+        data = data_c;
+        pen = pen_c;
+        continue;
       }
       for (int bt = 0; bt <= (Loss::line_search ? 10 : 0); ++bt) {
         const double c = std::ldexp(1.0, -bt);
