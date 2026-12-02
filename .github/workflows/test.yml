@@ -71,7 +71,7 @@ jobs:
       - name: C++ tests
         run: cd build/release && ctest --output-on-failure
       - name: Python tests and examples
-        run: python -m pytest tests -rs
+        run: python -m pytest tests -rfs
 
   sanitizers:
     name: C++ tests (debug, address and undefined-behavior sanitizers)
