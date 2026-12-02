@@ -2,6 +2,7 @@
 
 import copy
 import math
+import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,20 @@ def category_strings(values) -> list[str]:
     return np.where(pd.isna(arr), "nan", arr.astype(str)).tolist()
 
 
+def _arrow_backed(values) -> bool:
+    """Whether ``values`` is a pandas column stored by pyarrow (``string[pyarrow]``, ``pd.ArrowDtype``)."""
+    if not isinstance(values, pd.Series):
+        return False
+    dtype = values.dtype
+    arrow_dtype = getattr(pd, "ArrowDtype", None)
+    return (arrow_dtype is not None and isinstance(dtype, arrow_dtype)) or (
+        isinstance(dtype, pd.StringDtype) and str(dtype.storage).startswith("pyarrow"))
+
+
+# From this many observations, the Arrow columns of a frame are factorized on threads (see set_threads).
+_PARALLEL_FACTORIZE_FROM = 100_000
+
+
 def _category_codes(values) -> "tuple[np.ndarray, list[str]]":
     """Dictionary-encode category values for the core.
 
@@ -52,6 +67,13 @@ def _category_codes(values) -> "tuple[np.ndarray, list[str]]":
         ``strings``, the distinct category strings. Each distinct value is
         converted (and hashed by the core) once.
     """
+    if _arrow_backed(values):
+        # An Arrow column holds values of one type, so factorize merges none of different types; pyarrow finds the
+        # distinct values without Python objects (and without the GIL).
+        codes, uniques = pd.factorize(values)  # missing values get the code -1
+        strings = category_strings(uniques) + ["nan"]
+        codes[codes < 0] = len(uniques)
+        return codes.astype(np.uint32), strings
     if isinstance(getattr(values, "dtype", None), pd.CategoricalDtype):
         # A pandas categorical column is dictionary-encoded already: its codes and categories, without a pass over
         # the values. Its categories are distinct values, so they give distinct strings (see the mixed case below).
@@ -245,7 +267,7 @@ class ObliviousTreeEnsemble:
         if small:
             cats = _identity_codes(np.asarray(columns(cat_idx), dtype=object))
         else:
-            cats = [_category_codes(columns(c)) for c in cat_idx]
+            cats = self._codes_of_columns([columns(c) for c in cat_idx])
         return np.ascontiguousarray(numeric, dtype=np.float32), cats
 
     def _device_X(self, X):
@@ -269,6 +291,17 @@ class ObliviousTreeEnsemble:
         is_contiguous = X.is_contiguous() if hasattr(X, "is_contiguous") else X.flags.c_contiguous
         return X if is_contiguous else X.copy() if hasattr(X, "flags") else X.contiguous()
 
+    def _codes_of_columns(self, cols: list) -> list:
+        """:func:`_category_codes` of every column. pyarrow factorizes without the GIL, so with more than one thread
+        (see :meth:`set_threads`) large Arrow columns are factorized side by side; the result is the same."""
+        threads = getattr(self, "_threads", 1) or os.cpu_count() or 1
+        arrow = [c for c in cols if _arrow_backed(c)]
+        if threads == 1 or len(arrow) < 2 or len(arrow[0]) < _PARALLEL_FACTORIZE_FROM:
+            return [_category_codes(c) for c in cols]
+        with ThreadPoolExecutor(min(threads, len(arrow))) as pool:
+            done = dict(zip(map(id, arrow), pool.map(_category_codes, arrow)))
+        return [done[id(c)] if id(c) in done else _category_codes(c) for c in cols]
+
     def predict(self, X) -> np.ndarray:
         """Predict the task output of every observation of ``X``.
 
@@ -282,7 +315,9 @@ class ObliviousTreeEnsemble:
                 order; ``info()["numeric_flat_index"]`` and
                 ``info()["categorical_flat_index"]`` say which column is which.
                 Numeric missing values are NaN; categorical values are
-                converted with :func:`category_strings`.
+                converted with :func:`category_strings`. Categorical columns
+                of pandas' ``category`` dtype are the fastest input, then
+                ``string[pyarrow]`` columns, then plain string columns.
 
         Returns:
             A float64 array of shape ``(n, K)`` with ``K = info()["n_outputs"]``.
@@ -684,9 +719,10 @@ class ObliviousTreeEnsemble:
         ``leaf_index`` use.
 
         Each thread takes a range of 256-observation blocks; inputs of fewer than
-        1,024 observations per thread use fewer threads. The result does not depend
-        on the number of threads. The choice is not part of the serialized
-        model.
+        1,024 observations per thread use fewer threads. The categorical columns of
+        a DataFrame that pyarrow stores (``string[pyarrow]``) are converted on as many
+        threads. The result does not depend on the number of threads. The choice is
+        not part of the serialized model.
 
         Args:
             n: The number of threads; ``0`` uses one per hardware thread.
@@ -698,6 +734,7 @@ class ObliviousTreeEnsemble:
         if n < 0:
             raise ValueError("n must be >= 0")
         self._inner.set_threads(n)
+        self._threads = n
 
     def set_leaf_type(self, name: str) -> None:
         """Change how the leaf values are stored.

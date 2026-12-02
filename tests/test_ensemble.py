@@ -414,3 +414,30 @@ def test_categorical_splits(tmp_path):
     sources = {s[0] for tree in ote.splits() for s in tree}
     assert "onehot" in sources, ote.splits()
     assert "ctr" in sources, ote.splits()
+
+
+def test_arrow_string_columns(tmp_path):
+    """Columns stored by pyarrow (string[pyarrow], ArrowDtype) give the margins of the same values as plain
+    columns, also when they are converted on threads."""
+    pa = pytest.importorskip("pyarrow")
+    import boxwood.ensemble as ensemble
+
+    X, y = make_data(n=1000)
+    X = X[["c1", "a", "c2"]].copy()
+    _, model = train_save(tmp_path, X, y, "arrow", cats=["c1", "c2"])
+    ote = bw.ObliviousTreeEnsemble.from_catboost(model)
+    Xt = pd.concat([X, with_unseen(X, cat_cols=["c1", "c2"])], ignore_index=True)  # factorized (256 or more)
+    Xt.loc[3, "c1"] = None
+    want = ote.predict_margin(Xt)
+    arrow = Xt.astype({"c1": "string[pyarrow]", "c2": pd.ArrowDtype(pa.string())})
+    np.testing.assert_array_equal(ote.predict_margin(arrow), want)
+    np.testing.assert_array_equal(ote.predict_margin(arrow.iloc[:10]), want[:10])
+    ote.set_threads(2)
+    threshold = ensemble._PARALLEL_FACTORIZE_FROM
+    try:
+        ensemble._PARALLEL_FACTORIZE_FROM = 1  # the threaded conversion on this small frame
+        np.testing.assert_array_equal(ote.predict_margin(arrow), want)
+    finally:
+        ensemble._PARALLEL_FACTORIZE_FROM = threshold
+    assert ensemble._arrow_backed(arrow["c1"]) and ensemble._arrow_backed(arrow["c2"])
+    assert not ensemble._arrow_backed(Xt["c1"])

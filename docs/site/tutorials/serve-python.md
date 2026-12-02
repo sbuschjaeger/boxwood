@@ -81,9 +81,21 @@ A C-contiguous `float32` numpy array of a numeric-only model goes to the C++ cor
 (float64, a DataFrame, a column subset) are converted first, which costs time proportional to the input.
 Categorical columns are passed as strings. From 256 observations on, boxwood converts each distinct value once
 per call: it finds the distinct values of a column with `pandas.factorize`, about 20 ms per column of a million
-strings. A column of pandas' `category` dtype is already encoded that way, so its codes go to the core without a
-pass over the values: on 1,000,000 observations with 4 categorical columns the conversion took 14 ms instead of
-89 ms. If the data is categorical anyway, keep it as `category` columns.
+Python strings. How fast that is depends on how pandas stores the column. For 1,000,000 observations with 10
+numeric and 4 categorical columns, the conversion of the frame took:
+
+| Categorical columns as | Conversion |
+|---|---:|
+| `category` dtype | 14 ms |
+| `string[pyarrow]`, `set_threads(4)` | 30 ms |
+| `string[pyarrow]` | 56 ms |
+| Python strings (`object` dtype) | 88 ms |
+
+- **`category`** columns are dictionary-encoded already, so their codes go to the core without a pass over the
+  values. If the data is categorical anyway, keep it as `category` columns (`df[col].astype("category")`, or
+  `dtype="category"` in `read_csv`).
+- **`string[pyarrow]`** columns (`pd.ArrowDtype` too) are factorized by pyarrow, which needs no Python objects and
+  releases the GIL: with `set_threads(n)`, up to `n` such columns are converted side by side.
 
 ## 5. Backends and threads
 
