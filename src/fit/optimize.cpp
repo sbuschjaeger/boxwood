@@ -131,17 +131,12 @@ double hold_for_stop(const FitData& f, std::span<const double> theta) {
   return f.stop.use_holdout ? holdout_loss<Loss>(f, theta) : 0.0;
 }
 
-/// The per-observation part of TreeNewton for one block at a time: the margins of all observations and the loss
-/// derivatives at them, the gradient and curvature sums of a block, the loss of a trial step and its acceptance.
-/// On the CPU, or on the device when the fit has one (the derivatives then stay there).
+/// The per-observation part of TreeNewton on the CPU, one block at a time: the margins of all observations and the
+/// loss derivatives at them, the gradient and curvature sums of a block, the loss of a trial step and its acceptance.
 template <class Loss>
 class NewtonPasses {
  public:
-  NewtonPasses(const FitData& f, const std::vector<double>& theta) : f_(f), device_(f.device.get()) {
-    if (device_ != nullptr) {
-      device_->start(theta.data());
-      return;
-    }
+  NewtonPasses(const FitData& f, const std::vector<double>& theta) : f_(f) {
     const uint32_t K = f.n_outputs, T = f.n_trees;
     const size_t n = f.train.n;
     margin_.resize(n * K);
@@ -168,8 +163,6 @@ class NewtonPasses {
 
   /// Makes block b (b = n_trees: the bias) the current one.
   void begin_block(uint32_t b) {
-    block_ = b;
-    if (device_ != nullptr) return;
     const uint32_t T = f_.n_trees;
     for (size_t i = 0; i < f_.train.n; ++i) slot_[i] = b == T ? 0 : uint32_t{f_.train.leaf[i * T + b]} * f_.n_outputs;
   }
@@ -177,11 +170,6 @@ class NewtonPasses {
   /// The sums of weight * g and weight * h of the parameters [off, off + len) of the current block.
   void sums(size_t off, size_t len, std::vector<double>& grad, std::vector<double>& curv) {
     grad.assign(len, 0.0);
-    if (device_ != nullptr) {
-      curv.assign(len, 0.0);
-      device_->block_sums(block_, grad.data(), curv.data());
-      return;
-    }
     const uint32_t K = f_.n_outputs;
     const std::vector<double>& s = f_.train.weight;
     if constexpr (Loss::unit_curvature) {
@@ -202,7 +190,6 @@ class NewtonPasses {
 
   /// Mean weighted loss with the margins moved by c * step[slot[i] + k]; its derivatives become the trial ones.
   double data_loss(const std::vector<double>& step, double c) {
-    if (device_ != nullptr) return device_->trial_loss(block_, step.data(), c) / f_.train.weight_sum;
     const uint32_t K = f_.n_outputs;
     const FitObservations& r = f_.train;
     double sum = 0.0;
@@ -217,10 +204,6 @@ class NewtonPasses {
 
   /// Moves the margins by c * step[slot[i] + k] (none for c = 0) and makes the trial derivatives the current ones.
   void accept(const std::vector<double>& step, double c) {
-    if (device_ != nullptr) {
-      device_->accept(block_, step.data(), c);
-      return;
-    }
     const uint32_t K = f_.n_outputs;
     if (c != 0.0) {
       for (size_t i = 0; i < f_.train.n; ++i) {
@@ -233,14 +216,30 @@ class NewtonPasses {
 
  private:
   const FitData& f_;
-  cuda::DeviceFit* device_;
-  uint32_t block_ = 0;
   // F: the margins; g, h: the loss derivatives at F. trial_g, trial_h: the derivatives at the margins of the last
   // data_loss call.
   std::vector<double> margin_, trial_margin_, g_, h_, trial_g_, trial_h_;
   std::vector<uint32_t> slot_;
   std::vector<double> weight_sums_;
 };
+
+/// TreeNewton on the device: the same steps as tree_newton, with every sweep on the device (see
+/// cuda::DeviceFit::newton_sweep), so the host waits for it once per sweep.
+template <class Loss>
+RunResult tree_newton_on_device(const FitData& f, std::vector<double>& theta) {
+  const double pen = penalty(f, theta);
+  const double objective_start =
+      f.device->newton_start(theta.data(), f.anchor.data(), f.lambda, Loss::line_search, f.train.weight_sum, pen) + pen;
+  double objective = objective_start;
+  FitLoop loop(f.stop, theta, objective_start);
+  while (loop.running()) {
+    const double objective_before = objective;
+    objective = f.device->newton_sweep(theta.data());
+    if (!loop.step(theta, objective_before, objective, hold_for_stop<Loss>(f, theta))) break;
+  }
+  loop.restore_best(theta);
+  return loop.result(objective_start);
+}
 
 /// TreeNewton. The blocks are the trees and, as block T, the bias (one leaf,
 /// no penalty). A block's step is Newton's with the exact diagonal curvature
@@ -251,6 +250,7 @@ class NewtonPasses {
 /// sums. So a block step evaluates the loss once per observation (plus once per halving).
 template <class Loss>
 RunResult tree_newton(const FitData& f, std::vector<double>& theta) {
+  if (f.device) return tree_newton_on_device<Loss>(f, theta);
   const uint32_t n_outputs = f.n_outputs, T = f.n_trees;
   const double weight_sum = f.train.weight_sum;
   NewtonPasses<Loss> passes(f, theta);

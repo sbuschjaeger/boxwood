@@ -76,21 +76,16 @@ class DeviceFit {
   DeviceFit(const DeviceFit&) = delete;
   DeviceFit& operator=(const DeviceFit&) = delete;
 
-  /// Sets the training margins to those of theta.
-  void start(const double* theta);
+  /// Starts TreeNewton at theta with the anchor (total values), lambda, whether
+  /// the loss needs a line search, the training weight sum and the penalty at
+  /// theta; returns the mean weighted loss at theta.
+  double newton_start(const double* theta, const double* anchor, double lambda, bool line_search, double weight_sum,
+                      double penalty);
 
-  /// The weighted loss sum of the training observations with the margins moved
-  /// by c * step[slot] (slot: the observation's leaf in block b, times K; 0 for
-  /// the bias), and their loss derivatives there as the trial derivatives.
-  double trial_loss(uint32_t block, const double* step, double c);
-
-  /// Moves the margins by c * step[slot] and makes the trial derivatives the
-  /// current ones (after trial_loss with the same block, step and c).
-  void accept(uint32_t block, const double* step, double c);
-
-  /// The sums of weight * g and weight * h of the current derivatives per
-  /// parameter of block b (2^depth * K values; the bias: K).
-  void block_sums(uint32_t block, double* grad, double* curv);
+  /// One TreeNewton sweep over the trees and the bias, as tree_newton in
+  /// optimize.cpp, on the device: every block's sums, Newton step, line search
+  /// and update. Writes theta and returns the objective after the sweep.
+  double newton_sweep(double* theta);
 
   /// One pass at theta: returns the weighted loss sum and writes the raw sums
   /// of weight * g and weight * h of every parameter (total + K values). Sets

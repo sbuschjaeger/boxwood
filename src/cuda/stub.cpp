@@ -25,10 +25,8 @@ DeviceFit::DeviceFit(Task, uint32_t, uint32_t, const uint32_t*, size_t, const ui
   no_cuda();
 }
 DeviceFit::~DeviceFit() = default;
-void DeviceFit::start(const double*) { no_cuda(); }
-double DeviceFit::trial_loss(uint32_t, const double*, double) { no_cuda(); }
-void DeviceFit::accept(uint32_t, const double*, double) { no_cuda(); }
-void DeviceFit::block_sums(uint32_t, double*, double*) { no_cuda(); }
+double DeviceFit::newton_start(const double*, const double*, double, bool, double, double) { no_cuda(); }
+double DeviceFit::newton_sweep(double*) { no_cuda(); }
 double DeviceFit::pass(const double*, double*, double*) { no_cuda(); }
 double DeviceFit::holdout_loss_sum(const double*) { no_cuda(); }
 

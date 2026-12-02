@@ -11,6 +11,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -87,7 +88,7 @@ class DeviceArray {
 };
 
 constexpr unsigned threads_per_block = 256;  // threads per block of the per-observation kernels
-constexpr size_t sum_chunk = 1024;           // observations per warp in block_sums
+constexpr size_t max_sum_chunk = 1024;       // observations per warp in bin_sums_kernel, at most
 constexpr size_t shared_hist_bytes = 48 * 1024;
 
 unsigned blocks_for(size_t n, unsigned threads = threads_per_block) {
@@ -477,13 +478,14 @@ void leaf_index(const DeviceModel& model, const Chunk& chunk, uint8_t* out) {
 
 namespace {
 
-/// The loss of one observation at the margins F_k = margin[k] + c * step[k], as Squared, Logistic and Softmax
-/// in optimize.cpp; writes g and h (K values each) when they are not null.
+/// The loss of one observation at the margins F_k = margin[k] + c * step[k] (step null: F_k = margin[k]), as
+/// Squared, Logistic and Softmax in optimize.cpp; writes g and h (K values each) when they are not null.
 __device__ double eval_loss(Task task, uint32_t n_outputs, const double* margin, const double* step, double c,
                             const double* y, double* g, double* h) {
   const uint32_t K = n_outputs;
+  const auto F = [&](uint32_t k) { return step != nullptr ? margin[k] + c * step[k] : margin[k]; };
   if (task == Task::regression) {
-    const double d = margin[0] + c * step[0] - y[0];
+    const double d = F(0) - y[0];
     if (g != nullptr) {
       g[0] = d;
       h[0] = 1.0;
@@ -491,7 +493,7 @@ __device__ double eval_loss(Task task, uint32_t n_outputs, const double* margin,
     return 0.5 * d * d;
   }
   if (task == Task::binary) {
-    const double f = margin[0] + c * step[0];
+    const double f = F(0);
     const double e = exp(-fabs(f));
     const double sp = fmax(f, 0.0) + log1p(e);
     const double p = f >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e);
@@ -501,14 +503,14 @@ __device__ double eval_loss(Task task, uint32_t n_outputs, const double* margin,
     }
     return sp - y[0] * f;
   }
-  double mx = margin[0] + c * step[0];
-  for (uint32_t k = 1; k < K; ++k) mx = fmax(mx, margin[k] + c * step[k]);
+  double mx = F(0);
+  for (uint32_t k = 1; k < K; ++k) mx = fmax(mx, F(k));
   double sum = 0.0;
-  for (uint32_t k = 0; k < K; ++k) sum += exp(margin[k] + c * step[k] - mx);
+  for (uint32_t k = 0; k < K; ++k) sum += exp(F(k) - mx);
   const double lse = mx + log(sum);
   double loss = lse;
   for (uint32_t k = 0; k < K; ++k) {
-    const double f = margin[k] + c * step[k];
+    const double f = F(k);
     loss -= y[k] * f;
     if (g != nullptr) {
       const double p = exp(f - lse);
@@ -522,6 +524,7 @@ __device__ double eval_loss(Task task, uint32_t n_outputs, const double* margin,
 /// Sums the threads_per_block values of a block in a fixed tree; the result is in thread 0.
 __device__ double block_sum(double v) {
   __shared__ double s[threads_per_block];
+  __syncthreads();  // the threads have read the result of the call before
   s[threadIdx.x] = v;
   __syncthreads();
   for (unsigned stride = threads_per_block / 2; stride > 0; stride /= 2) {
@@ -573,30 +576,151 @@ __global__ void sum_kernel(const double* __restrict__ partial, size_t n, double*
   if (threadIdx.x == 0) out[0] = s;
 }
 
-/// margin += c * step[slot] for every observation.
-__global__ void move_kernel(size_t n, uint32_t n_outputs, const uint8_t* __restrict__ block_leaf,
-                            const double* __restrict__ step, double c, double* __restrict__ margin) {
+/// The step sizes of TreeNewton's line search: 1, 1/2, ..., 2^-10 (see tree_newton in optimize.cpp).
+constexpr int n_step_sizes = 11;
+
+/// The scalars of a TreeNewton sweep, on the device, so a block step needs no round trip to the host.
+struct NewtonState {
+  double data;                   // the mean weighted loss at the margins
+  double pen;                    // the penalty at theta
+  int chosen;                    // the step size of the current block: 2^-chosen; -1: no step (or not decided yet)
+  int undecided;                 // 1: the size 1 was rejected, the smaller ones are still to be tried
+  double pen_at[n_step_sizes];   // the penalty after the step with each size
+  double data_at[n_step_sizes];  // the mean weighted loss after it
+};
+
+/// The Newton step of a block from its sums (w * g, w * h interleaved, len parameters), as in tree_newton, and the
+/// penalty after the step with every step size (summed over the parameters in order, as on the CPU). One block.
+__global__ void newton_step_kernel(uint32_t len, double lam, double weight_sum, bool is_bias,
+                                   const double* __restrict__ sums, const double* __restrict__ theta,
+                                   const double* __restrict__ anchor, double* __restrict__ step, NewtonState* state) {
+  for (uint32_t j = threadIdx.x; j < len; j += blockDim.x) {
+    const double G = sums[2 * j] / weight_sum + lam * (is_bias ? 0.0 : theta[j] - anchor[j]);
+    const double H = sums[2 * j + 1] / weight_sum + lam;
+    step[j] = H != 0.0 ? -G / H : 0.0;
+  }
+  __syncthreads();
+  if (threadIdx.x < n_step_sizes) {
+    const double c = ldexp(1.0, -static_cast<int>(threadIdx.x));
+    double pen = state->pen;
+    for (uint32_t j = 0; !is_bias && j < len; ++j) {
+      const double d0 = theta[j] - anchor[j];
+      const double d1 = d0 + c * step[j];
+      pen += 0.5 * lam * (d1 * d1 - d0 * d0);
+    }
+    state->pen_at[threadIdx.x] = pen;
+  }
+  if (threadIdx.x == 0) {
+    state->chosen = -1;
+    state->undecided = 0;
+  }
+}
+
+/// The weighted loss of every observation after the step of the block with the step sizes 2^-first ..
+/// 2^-(first + count - 1), summed per CUDA block into partial[blockIdx.x * count + q]. The derivatives after the
+/// size 1 go to (g1, h1). With `gated`, only if the size 1 was rejected.
+template <int count>
+__global__ void step_losses_kernel(Task task, size_t n, uint32_t n_outputs, const uint8_t* __restrict__ block_leaf,
+                                   const double* __restrict__ margin, const double* __restrict__ step, int first,
+                                   const double* __restrict__ y, const double* __restrict__ w, double* __restrict__ g1,
+                                   double* __restrict__ h1, double* __restrict__ partial, const NewtonState* state,
+                                   bool gated) {
+  if (gated && state->undecided == 0) return;
+  const uint32_t K = n_outputs;
+  const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  double v[count];
+  for (int q = 0; q < count; ++q) v[q] = 0.0;
+  if (i < n) {
+    const uint32_t slot = block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+    for (int q = 0; q < count; ++q) {
+      const int size = first + q;
+      double* g = size == 0 ? g1 + i * K : nullptr;
+      double* h = size == 0 ? h1 + i * K : nullptr;
+      v[q] = w[i] * eval_loss(task, K, margin + i * K, step + slot, ldexp(1.0, -size), y + i * K, g, h);
+    }
+  }
+  for (int q = 0; q < count; ++q) {
+    const double s = block_sum(v[q]);
+    if (threadIdx.x == 0) partial[size_t{blockIdx.x} * count + q] = s;
+  }
+}
+
+/// The line search of a block from the partial loss sums of the step sizes 2^-first ..: the first size whose
+/// objective is not above the current one (any size without a line search) becomes the step, as in tree_newton,
+/// and theta of the block moves by it. If size 1 is rejected, the gated kernels try the smaller ones; if none is
+/// taken, the block takes no step. One block.
+template <int count>
+__global__ void choose_step_kernel(const double* __restrict__ partial, size_t parts, int first, double weight_sum,
+                                   bool line_search, uint32_t len, const double* __restrict__ step,
+                                   double* __restrict__ theta, NewtonState* state, bool gated) {
+  if (gated && state->undecided == 0) return;
+  __shared__ int chosen;
+  for (int q = 0; q < count; ++q) {
+    double v = 0.0;
+    for (size_t p = threadIdx.x; p < parts; p += blockDim.x) v += partial[p * count + q];
+    const double s = block_sum(v);
+    if (threadIdx.x == 0) state->data_at[first + q] = s / weight_sum;
+  }
+  if (threadIdx.x == 0) {
+    chosen = -1;
+    for (int q = 0; q < count && chosen < 0; ++q) {
+      const int size = first + q;
+      if (!line_search || state->data_at[size] + state->pen_at[size] <= state->data + state->pen) chosen = size;
+    }
+    if (chosen >= 0) {
+      state->data = state->data_at[chosen];
+      state->pen = state->pen_at[chosen];
+    }
+    state->chosen = chosen;
+    state->undecided = chosen < 0 && first == 0 && line_search ? 1 : 0;
+  }
+  __syncthreads();
+  if (chosen >= 0) {
+    const double c = ldexp(1.0, -chosen);
+    for (uint32_t j = threadIdx.x; j < len; j += blockDim.x) theta[j] += c * step[j];
+  }
+}
+
+/// Takes the chosen step: margin += c * step[slot], and the derivatives there become the current ones (those of
+/// size 1 are kept from step_losses_kernel; for a smaller size they are computed again, at the same margins).
+__global__ void accept_step_kernel(Task task, size_t n, uint32_t n_outputs, const uint8_t* __restrict__ block_leaf,
+                                   const double* __restrict__ step, const double* __restrict__ y,
+                                   double* __restrict__ margin, double* __restrict__ g, double* __restrict__ h,
+                                   const double* __restrict__ g1, const double* __restrict__ h1,
+                                   const NewtonState* state) {
+  const int size = state->chosen;
+  if (size < 0) return;
   const uint32_t K = n_outputs;
   const size_t i = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
   if (i >= n) return;
   const uint32_t slot = block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+  const double c = ldexp(1.0, -size);
   for (uint32_t k = 0; k < K; ++k) margin[i * K + k] += c * step[slot + k];
+  if (size == 0) {
+    for (uint32_t k = 0; k < K; ++k) {
+      g[i * K + k] = g1[i * K + k];
+      h[i * K + k] = h1[i * K + k];
+    }
+  } else {
+    eval_loss(task, K, margin + i * K, nullptr, 0.0, y + i * K, g + i * K, h + i * K);
+  }
 }
 
-/// The sums of w * g and w * h per bin (slot + k) of the observations: one warp per chunk of sum_chunk
+/// The sums of w * g and w * h per bin (slot + k) of the observations: one warp per chunk of `chunk`
 /// observations adds them in observation order into its own histogram of 2 * bins values (shared memory, or with
 /// shared = false its part of `partial`), which it writes to partial[blockIdx.x * 2 * bins ...].
 template <bool shared>
-__global__ void bin_sums_kernel(size_t n, uint32_t n_outputs, uint32_t bins, const uint8_t* __restrict__ block_leaf,
-                                const double* __restrict__ w, const double* __restrict__ g,
-                                const double* __restrict__ h, double* __restrict__ partial) {
+__global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint32_t bins,
+                                const uint8_t* __restrict__ block_leaf, const double* __restrict__ w,
+                                const double* __restrict__ g, const double* __restrict__ h,
+                                double* __restrict__ partial) {
   const uint32_t K = n_outputs;
   extern __shared__ double smem[];
   const unsigned lane = threadIdx.x;
   double* hist = shared ? smem : partial + size_t{blockIdx.x} * 2 * bins;
   for (uint32_t j = lane; j < 2 * bins; j += 32) hist[j] = 0.0;
   __syncwarp();
-  const size_t i0 = size_t{blockIdx.x} * sum_chunk, i1 = min(n, i0 + sum_chunk);
+  const size_t i0 = size_t{blockIdx.x} * chunk, i1 = min(n, i0 + chunk);
   for (size_t base = i0; base < i1; base += 32) {
     const size_t i = base + lane;
     const uint32_t my_slot = i < i1 && block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
@@ -657,10 +781,35 @@ struct DeviceFit::Impl {
   size_t total;
   DeviceArray<uint32_t> device_leaf_begin;
   DeviceObs train, hold;
-  DeviceArray<double> g, h, trial_g, trial_h;  // train: n x n_outputs
-  DeviceArray<double> theta, step, zeros;
-  DeviceArray<double> partial, result;
+  // train, n x n_outputs: the loss derivatives at the margins, and after the step of size 1.
+  DeviceArray<double> g, h, g1, h1;
+  DeviceArray<double> theta, zeros;  // theta of pass and holdout_loss_sum
+  DeviceArray<double> partial, loss_partial, result;
   DeviceArray<double> sums;  // pass: 2 values per parameter
+  // TreeNewton: theta, the anchor, the step and the sums of the current block, and the scalars of the sweep.
+  DeviceArray<double> newton_theta, anchor, step, block_sums;
+  DeviceArray<NewtonState> state;
+  double lambda = 0.0, weight_sum = 1.0;
+  bool line_search = false;
+  // One sweep as a CUDA graph, captured at the first sweep and replayed by the others: the kernels and their
+  // arguments are the same in every sweep, and one launch of the graph costs less than its hundreds of kernels.
+  cudaGraph_t graph = nullptr;
+  cudaGraphExec_t graph_exec = nullptr;
+
+  void drop_graph() {
+    if (graph_exec != nullptr) cudaGraphExecDestroy(graph_exec);
+    if (graph != nullptr) cudaGraphDestroy(graph);
+    graph_exec = nullptr;
+    graph = nullptr;
+  }
+  ~Impl() { drop_graph(); }
+
+  /// The observations per warp of bin_sums_kernel: fewer for fewer observations, so the warps fill the GPU; the
+  /// length depends on n only.
+  static size_t sum_chunk(size_t n) { return std::clamp<size_t>(std::bit_ceil(n / 512 + 1), 32, max_sum_chunk); }
+
+  /// The kernels of one TreeNewton sweep, in stream order.
+  void enqueue_sweep();
 
   /// The leaf row of block b in set `o` (null for the bias).
   const uint8_t* block_leaf(const DeviceObs& o, uint32_t b) const {
@@ -668,11 +817,11 @@ struct DeviceFit::Impl {
   }
   uint32_t block_len(uint32_t b) const { return b < n_trees ? leaf_begin[b + 1] - leaf_begin[b] : n_outputs; }
 
-  void set_margins(DeviceObs& o, const double* host_theta) {
-    theta.upload(host_theta, total + n_outputs);
+  /// The margins of set `o` at the parameters `device_theta`.
+  void set_margins(DeviceObs& o, const double* device_theta) {
     if (o.n == 0) return;
     margins_kernel<<<blocks_for(o.n), threads_per_block>>>(o.n, n_outputs, n_trees, device_leaf_begin.get(),
-                                                           o.leaf.get(), theta.get(), total, o.margin.get());
+                                                           o.leaf.get(), device_theta, total, o.margin.get());
     check_launch("margins_kernel");
   }
 
@@ -697,17 +846,18 @@ struct DeviceFit::Impl {
   void bin_sums(uint32_t b, double* out) {
     const uint32_t bins = block_len(b);
     const size_t n = train.n;
-    const size_t parts = std::max<size_t>(1, (n + sum_chunk - 1) / sum_chunk);
+    const size_t chunk = sum_chunk(n);
+    const size_t parts = std::max<size_t>(1, (n + chunk - 1) / chunk);
     partial.resize(parts * 2 * bins);
     const size_t hist_bytes = size_t{2} * bins * sizeof(double);
     if (n == 0) {
       partial.zero();
     } else if (hist_bytes <= shared_hist_bytes) {
       bin_sums_kernel<true><<<static_cast<unsigned>(parts), 32, hist_bytes>>>(
-          n, n_outputs, bins, block_leaf(train, b), train.w.get(), g.get(), h.get(), partial.get());
+          n, chunk, n_outputs, bins, block_leaf(train, b), train.w.get(), g.get(), h.get(), partial.get());
       check_launch("bin_sums_kernel");
     } else {
-      bin_sums_kernel<false><<<static_cast<unsigned>(parts), 32>>>(n, n_outputs, bins, block_leaf(train, b),
+      bin_sums_kernel<false><<<static_cast<unsigned>(parts), 32>>>(n, chunk, n_outputs, bins, block_leaf(train, b),
                                                                    train.w.get(), g.get(), h.get(), partial.get());
       check_launch("bin_sums_kernel");
     }
@@ -729,52 +879,99 @@ DeviceFit::DeviceFit(Task task, uint32_t n_outputs, uint32_t n_trees, const uint
   f.device_leaf_begin.upload(f.leaf_begin);
   f.train.upload(n, n_trees, n_outputs, leaf, y, weight);
   if (n_hold > 0) f.hold.upload(n_hold, n_trees, n_outputs, hold_leaf, hold_y, hold_weight);
-  for (DeviceArray<double>* a : {&f.g, &f.h, &f.trial_g, &f.trial_h}) a->resize(n * n_outputs);
+  for (DeviceArray<double>* a : {&f.g, &f.h, &f.g1, &f.h1}) a->resize(n * n_outputs);
   uint32_t max_len = n_outputs;
   for (uint32_t t = 0; t < n_trees; ++t) max_len = std::max(max_len, leaf_begin[t + 1] - leaf_begin[t]);
   f.step.resize(max_len);
+  f.block_sums.resize(size_t{2} * max_len);
+  f.loss_partial.resize(size_t{blocks_for(n)} * n_step_sizes);
+  f.state.resize(1);
   const std::vector<double> zeros(n_outputs, 0.0);
   f.zeros.upload(zeros);
 }
 
 DeviceFit::~DeviceFit() = default;
 
-void DeviceFit::start(const double* theta) { impl_->set_margins(impl_->train, theta); }
-
-double DeviceFit::trial_loss(uint32_t block, const double* step, double c) {
+double DeviceFit::newton_start(const double* theta, const double* anchor, double lambda, bool line_search,
+                               double weight_sum, double penalty) {
   Impl& f = *impl_;
-  f.step.upload(step, f.block_len(block));
-  return f.loss_sum(f.train, block, f.step.get(), c, f.trial_g.get(), f.trial_h.get());
+  f.drop_graph();  // its kernels have the arguments of the run before
+  f.lambda = lambda;
+  f.line_search = line_search;
+  f.weight_sum = weight_sum;
+  f.newton_theta.upload(theta, f.total + f.n_outputs);
+  f.anchor.upload(anchor, f.total);
+  f.set_margins(f.train, f.newton_theta.get());
+  const double data = f.loss_sum(f.train, f.n_trees, f.zeros.get(), 0.0, f.g.get(), f.h.get()) / weight_sum;
+  NewtonState start{};
+  start.data = data;
+  start.pen = penalty;
+  start.chosen = -1;
+  f.state.upload(&start, 1);
+  return data;
 }
 
-void DeviceFit::accept(uint32_t block, const double* step, double c) {
-  Impl& f = *impl_;
-  if (c != 0.0 && f.train.n > 0) {
-    f.step.upload(step, f.block_len(block));
-    move_kernel<<<blocks_for(f.train.n), threads_per_block>>>(f.train.n, f.n_outputs, f.block_leaf(f.train, block),
-                                                              f.step.get(), c, f.train.margin.get());
-    check_launch("move_kernel");
+void DeviceFit::Impl::enqueue_sweep() {
+  const size_t n = train.n;
+  const unsigned blocks = blocks_for(n);
+  NewtonState* s = state.get();
+  for (uint32_t b = 0; b <= n_trees; ++b) {
+    const bool is_bias = b == n_trees;
+    const uint32_t len = block_len(b);
+    const size_t off = is_bias ? total : leaf_begin[b];
+    double* theta_b = newton_theta.get() + off;
+    const uint8_t* leaf = block_leaf(train, b);
+    bin_sums(b, block_sums.get());
+    newton_step_kernel<<<1, threads_per_block>>>(len, is_bias ? 0.0 : lambda, weight_sum, is_bias, block_sums.get(),
+                                                 theta_b, is_bias ? nullptr : anchor.get() + off, step.get(), s);
+    check_launch("newton_step_kernel");
+    // The step size 1 first; the smaller sizes, all in one pass, only if it is rejected.
+    const auto losses = [&]<int count>(int first, bool gated) {
+      step_losses_kernel<count><<<blocks, threads_per_block>>>(task, n, n_outputs, leaf, train.margin.get(), step.get(),
+                                                               first, train.y.get(), train.w.get(), g1.get(), h1.get(),
+                                                               loss_partial.get(), s, gated);
+      check_launch("step_losses_kernel");
+      choose_step_kernel<count><<<1, threads_per_block>>>(loss_partial.get(), blocks, first, weight_sum, line_search,
+                                                          len, step.get(), theta_b, s, gated);
+      check_launch("choose_step_kernel");
+    };
+    losses.template operator()<1>(0, false);
+    if (line_search) losses.template operator()<n_step_sizes - 1>(1, true);
+    accept_step_kernel<<<blocks, threads_per_block>>>(task, n, n_outputs, leaf, step.get(), train.y.get(),
+                                                      train.margin.get(), g.get(), h.get(), g1.get(), h1.get(), s);
+    check_launch("accept_step_kernel");
   }
-  std::swap(f.g, f.trial_g);
-  std::swap(f.h, f.trial_h);
 }
 
-void DeviceFit::block_sums(uint32_t block, double* grad, double* curv) {
+double DeviceFit::newton_sweep(double* theta) {
   Impl& f = *impl_;
-  const uint32_t len = f.block_len(block);
-  f.sums.resize(size_t{2} * len);
-  f.bin_sums(block, f.sums.get());
-  std::vector<double> both(size_t{2} * len);
-  f.sums.download(both.data(), both.size());
-  for (uint32_t j = 0; j < len; ++j) {
-    grad[j] = both[2 * j];
-    curv[j] = both[2 * j + 1];
+  if (f.graph_exec == nullptr) {
+    // Everything the kernels write is allocated before the capture, which allows no allocation.
+    const size_t chunk = Impl::sum_chunk(f.train.n);
+    f.partial.resize(std::max<size_t>(1, (f.train.n + chunk - 1) / chunk) * 2 * f.step.size());
+    check(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture");
+    try {
+      f.enqueue_sweep();
+    } catch (...) {
+      cudaGraph_t broken = nullptr;
+      cudaStreamEndCapture(cudaStreamPerThread, &broken);
+      if (broken != nullptr) cudaGraphDestroy(broken);
+      throw;
+    }
+    check(cudaStreamEndCapture(cudaStreamPerThread, &f.graph), "cudaStreamEndCapture");
+    check(cudaGraphInstantiate(&f.graph_exec, f.graph, 0), "cudaGraphInstantiate");
   }
+  check(cudaGraphLaunch(f.graph_exec, cudaStreamPerThread), "cudaGraphLaunch");
+  NewtonState end{};
+  f.state.download(&end, 1);
+  f.newton_theta.download(theta, f.total + f.n_outputs);
+  return end.data + end.pen;
 }
 
 double DeviceFit::pass(const double* theta, double* grad, double* curv) {
   Impl& f = *impl_;
-  f.set_margins(f.train, theta);
+  f.theta.upload(theta, f.total + f.n_outputs);
+  f.set_margins(f.train, f.theta.get());
   const double loss = f.loss_sum(f.train, f.n_trees, f.zeros.get(), 0.0, f.g.get(), f.h.get());
   const size_t P = f.total + f.n_outputs;
   f.sums.resize(2 * P);
@@ -793,7 +990,8 @@ double DeviceFit::pass(const double* theta, double* grad, double* curv) {
 
 double DeviceFit::holdout_loss_sum(const double* theta) {
   Impl& f = *impl_;
-  f.set_margins(f.hold, theta);
+  f.theta.upload(theta, f.total + f.n_outputs);
+  f.set_margins(f.hold, f.theta.get());
   return f.loss_sum(f.hold, f.n_trees, f.zeros.get(), 0.0, nullptr, nullptr);
 }
 
