@@ -105,12 +105,14 @@ A fit runs every TreeNewton sweep on the GPU and waits for it once per sweep. Te
 
 | Observations | Regression, CPU | Regression, GPU | Binary, CPU | Binary, GPU |
 |---:|---:|---:|---:|---:|
-| 2,000 | 0.036 s | 0.089 s | 0.085 s | 0.098 s |
-| 20,000 | 0.30 s | 0.13 s | 0.87 s | 0.15 s |
-| 500,000 | 12.1 s | 0.84 s | 26.2 s | 1.03 s |
+| 2,000 | 0.034 s | 0.063 s | 0.082 s | 0.076 s |
+| 20,000 | 0.31 s | 0.074 s | 0.86 s | 0.091 s |
+| 500,000 | 12.0 s | 0.41 s | 26.0 s | 0.60 s |
 
 Each tree's step is a short chain of GPU kernels that wait for each other, a few microseconds each, so a fit on
-fewer than about 10,000 observations is faster on the CPU.
+a few thousand observations is as fast or faster on the CPU. The other optimizers and pruning run every pass over
+the observations on the GPU; on 500,000 observations (binary, 20 iterations) Adam took 0.57 s instead of 8.7 s,
+gradient descent 1.04 s instead of 16.8 s, and pruning to 900 splits 0.39 s instead of 7.2 s.
 
 ## Numerics
 

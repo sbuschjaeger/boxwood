@@ -88,7 +88,7 @@ class DeviceArray {
 };
 
 constexpr unsigned threads_per_block = 256;  // threads per block of the per-observation kernels
-constexpr size_t max_sum_chunk = 1024;       // observations per warp in bin_sums_kernel, at most
+constexpr size_t max_sum_chunk = 1024;       // observations per warp in bin_sums_kernel, before the memory cap
 constexpr size_t shared_hist_bytes = 48 * 1024;
 
 unsigned blocks_for(size_t n, unsigned threads = threads_per_block) {
@@ -824,7 +824,9 @@ __global__ void accept_step_kernel(Task task, size_t n, uint32_t n_outputs, cons
 
 /// The sums of w * g and w * h per bin (slot + k) of the observations: one warp per chunk of `chunk`
 /// observations adds them in observation order into its own histogram of 2 * bins values (shared memory, or with
-/// shared = false its part of `partial`), which it writes to partial[blockIdx.x * 2 * bins ...].
+/// shared = false its part of `partial`), which it writes to partial[blockIdx.x * 2 * bins ...]. With one output,
+/// each lane loads the products of its observation first and the warp passes them on in registers, so the serial
+/// additions do not wait for memory.
 template <bool shared>
 __global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint32_t bins,
                                 const uint8_t* __restrict__ block_leaf, const double* __restrict__ w,
@@ -839,9 +841,23 @@ __global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint
   const size_t i0 = size_t{blockIdx.x} * chunk, i1 = min(n, i0 + chunk);
   for (size_t base = i0; base < i1; base += 32) {
     const size_t i = base + lane;
-    const uint32_t my_slot = i < i1 && block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
-    const double my_w = i < i1 ? w[i] : 0.0;
+    const bool real = i < i1;
+    const uint32_t my_slot = real && block_leaf != nullptr ? uint32_t{block_leaf[i]} * K : 0;
+    const double my_w = real ? w[i] : 0.0;
     const unsigned count = static_cast<unsigned>(min(size_t{32}, i1 - base));
+    if (K == 1) {
+      const double my_g = real ? my_w * g[i] : 0.0, my_h = real ? my_w * h[i] : 0.0;
+      for (unsigned j = 0; j < count; ++j) {
+        const uint32_t slot = __shfl_sync(0xffffffffu, my_slot, j);
+        const double gj = __shfl_sync(0xffffffffu, my_g, j), hj = __shfl_sync(0xffffffffu, my_h, j);
+        if (lane == 0) {
+          hist[2 * slot] += gj;
+          hist[2 * slot + 1] += hj;
+        }
+      }
+      __syncwarp();
+      continue;
+    }
     for (unsigned j = 0; j < count; ++j) {
       const uint32_t slot = __shfl_sync(0xffffffffu, my_slot, j);
       const double wj = __shfl_sync(0xffffffffu, my_w, j);
@@ -858,14 +874,17 @@ __global__ void bin_sums_kernel(size_t n, size_t chunk, uint32_t n_outputs, uint
   }
 }
 
-/// out[j] = the sum of partial[p * width + j] over p = 0 .. parts - 1, in order.
+/// out[j] = the sum of partial[p * width + j] over p = 0 .. parts - 1, one warp per j: lane l adds the parts l,
+/// l + 32, ... in order, then the warp adds the 32 lane sums in a fixed tree.
 __global__ void sum_parts_kernel(const double* __restrict__ partial, size_t parts, size_t width,
                                  double* __restrict__ out) {
-  const size_t j = blockIdx.x * size_t{blockDim.x} + threadIdx.x;
+  const size_t j = (blockIdx.x * size_t{blockDim.x} + threadIdx.x) / 32;
+  const unsigned lane = threadIdx.x % 32;
   if (j >= width) return;
   double v = 0.0;
-  for (size_t p = 0; p < parts; ++p) v += partial[p * width + j];
-  out[j] = v;
+  for (size_t p = lane; p < parts; p += 32) v += partial[p * width + j];
+  for (unsigned offset = 16; offset > 0; offset /= 2) v += __shfl_down_sync(0xffffffffu, v, offset);
+  if (lane == 0) out[j] = v;
 }
 
 /// The observations of one set of a fit on the device.
@@ -920,9 +939,14 @@ struct DeviceFit::Impl {
   }
   ~Impl() { drop_graph(); }
 
-  /// The observations per warp of bin_sums_kernel: fewer for fewer observations, so the warps fill the GPU; the
-  /// length depends on n only.
-  static size_t sum_chunk(size_t n) { return std::clamp<size_t>(std::bit_ceil(n / 512 + 1), 32, max_sum_chunk); }
+  /// The observations per warp of bin_sums_kernel for `bins` bins: short chunks, so the warps fill the GPU and
+  /// their serial sums are short, but long enough that the histograms of all warps stay below 64 MB. It depends on
+  /// n and bins only.
+  static size_t sum_chunk(size_t n, size_t bins) {
+    size_t chunk = std::clamp<size_t>(std::bit_ceil(n / 4096 + 1), 32, max_sum_chunk);
+    while (chunk < n && (n / chunk + 1) * 2 * bins * sizeof(double) > (size_t{64} << 20)) chunk *= 2;
+    return chunk;
+  }
 
   /// The kernels of one TreeNewton sweep, in stream order.
   void enqueue_sweep();
@@ -962,7 +986,7 @@ struct DeviceFit::Impl {
   void bin_sums(uint32_t b, double* out) {
     const uint32_t bins = block_len(b);
     const size_t n = train.n;
-    const size_t chunk = sum_chunk(n);
+    const size_t chunk = sum_chunk(n, bins);
     const size_t parts = std::max<size_t>(1, (n + chunk - 1) / chunk);
     partial.resize(parts * 2 * bins);
     const size_t hist_bytes = size_t{2} * bins * sizeof(double);
@@ -977,7 +1001,7 @@ struct DeviceFit::Impl {
                                                                    train.w.get(), g.get(), h.get(), partial.get());
       check_launch("bin_sums_kernel");
     }
-    sum_parts_kernel<<<blocks_for(2 * bins), threads_per_block>>>(partial.get(), parts, size_t{2} * bins, out);
+    sum_parts_kernel<<<blocks_for(size_t{64} * bins), threads_per_block>>>(partial.get(), parts, size_t{2} * bins, out);
     check_launch("sum_parts_kernel");
   }
 };
@@ -1063,8 +1087,13 @@ double DeviceFit::newton_sweep(double* theta) {
   Impl& f = *impl_;
   if (f.graph_exec == nullptr) {
     // Everything the kernels write is allocated before the capture, which allows no allocation.
-    const size_t chunk = Impl::sum_chunk(f.train.n);
-    f.partial.resize(std::max<size_t>(1, (f.train.n + chunk - 1) / chunk) * 2 * f.step.size());
+    // (the largest of the blocks' histograms; a block with fewer bins needs no more).
+    size_t most = 1;
+    for (uint32_t b = 0; b <= f.n_trees; ++b) {
+      const size_t bins = f.block_len(b), chunk = Impl::sum_chunk(f.train.n, bins);
+      most = std::max(most, (f.train.n + chunk - 1) / chunk * 2 * bins);
+    }
+    f.partial.resize(most);
     check(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture");
     try {
       f.enqueue_sweep();
